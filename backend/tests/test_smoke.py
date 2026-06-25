@@ -1,0 +1,161 @@
+"""
+Testes de fumaça ("smoke tests") — rodam OFFLINE, sem tocar na rede.
+
+Cobrem o essencial do MVP:
+  - cadastro / login (bcrypt + JWT) e proteção de rota (401 sem token);
+  - deduplicação espacial por Haversine (raio 15 m) e confirmação coletiva
+    (3+ relatos => status "confirmado");
+  - agregação de /api/estatisticas com normalização por população (IBGE);
+  - parsing da resposta da API SIDRA e cache em disco do módulo `ibge`.
+
+Como rodar (a partir de backend/):
+    pip install -r requirements-dev.txt
+    python -m pytest tests/ -q
+"""
+import pytest
+from sqlmodel import create_engine
+from fastapi.testclient import TestClient
+
+# Amostra de população (chaves já normalizadas: minúsculas, sem acento).
+POP_FAKE = {
+    ("santo andre", "SP"): 748919,
+    ("sao paulo", "SP"): 11451245,
+}
+
+
+@pytest.fixture()
+def client(monkeypatch, tmp_path):
+    """Sobe a app com banco temporário e cache de população mockado (sem rede)."""
+    import database
+    import ibge
+    import main
+
+    # Banco isolado por teste (arquivo novo no tmp do pytest).
+    engine_teste = create_engine(
+        f"sqlite:///{tmp_path/'test.db'}",
+        connect_args={"check_same_thread": False},
+    )
+    monkeypatch.setattr(database, "engine", engine_teste)
+
+    # Evita qualquer chamada de rede ao IBGE durante o startup.
+    ibge._cache.clear()
+    ibge._cache.update(POP_FAKE)
+    monkeypatch.setattr(ibge, "carregar_populacao", lambda forcar=False: len(ibge._cache))
+
+    with TestClient(main.app) as c:   # o "with" dispara os eventos de startup
+        yield c
+
+
+def _token(client) -> str:
+    r = client.post("/api/cadastro", json={"email": "a@b.com", "senha": "123456"})
+    assert r.status_code == 200, r.text
+    return r.json()["token"]
+
+
+def test_cadastro_login_e_protecao(client):
+    token = _token(client)
+
+    # login no formato OAuth2 (campos 'username' e 'password')
+    r = client.post("/api/login", data={"username": "a@b.com", "password": "123456"})
+    assert r.status_code == 200
+    assert "token" in r.json()
+
+    # e-mail duplicado é rejeitado
+    r = client.post("/api/cadastro", json={"email": "a@b.com", "senha": "x"})
+    assert r.status_code == 400
+
+    # criar buraco sem token => 401
+    r = client.post("/api/buracos", json={"lat": -23.5, "lon": -46.6})
+    assert r.status_code == 401
+
+    # leitura é pública
+    assert client.get("/api/buracos").status_code == 200
+
+
+def test_dedup_e_confirmacao_coletiva(client):
+    token = _token(client)
+    auth = {"Authorization": f"Bearer {token}"}
+
+    # 1º relato
+    r = client.post("/api/buracos", headers=auth, json={
+        "lat": -23.6639, "lon": -46.5383, "municipio": "Santo André", "uf": "SP",
+    })
+    b = r.json()
+    id1, conf1, status1 = b["id"], b["confirmacoes"], b["status"]
+    assert conf1 == 1 and status1 == "reportado"
+
+    # ~8 m de distância => deve DEDUPLICAR (mesmo id, +1 confirmação)
+    r = client.post("/api/buracos", headers=auth, json={
+        "lat": -23.66397, "lon": -46.53830, "municipio": "Santo André", "uf": "SP",
+    })
+    b = r.json()
+    assert b["id"] == id1 and b["confirmacoes"] == 2 and b["status"] == "reportado"
+
+    # 3ª confirmação => status "confirmado"
+    r = client.post("/api/buracos", headers=auth, json={
+        "lat": -23.66397, "lon": -46.53830, "municipio": "Santo André", "uf": "SP",
+    })
+    b = r.json()
+    assert b["confirmacoes"] == 3 and b["status"] == "confirmado"
+
+    # ponto distante (São Paulo) => NÃO deduplica (novo id)
+    r = client.post("/api/buracos", headers=auth, json={
+        "lat": -23.5505, "lon": -46.6333, "municipio": "São Paulo", "uf": "SP",
+    })
+    assert r.json()["id"] != id1
+
+
+def test_estatisticas_normaliza_por_populacao(client):
+    token = _token(client)
+    auth = {"Authorization": f"Bearer {token}"}
+    client.post("/api/buracos", headers=auth, json={
+        "lat": -23.6639, "lon": -46.5383, "municipio": "Santo André", "uf": "SP",
+    })
+
+    r = client.get("/api/estatisticas")
+    dados = r.json()
+    assert dados["total"] == 1
+    sa = next(x for x in dados["por_municipio"] if x["municipio"] == "Santo André")
+    assert sa["populacao"] == POP_FAKE[("santo andre", "SP")]
+    # 1 buraco / 748919 hab * 100k ≈ 0,1
+    assert sa["por_100k"] == round(1 / 748919 * 100_000, 1)
+
+
+# --------------------- camada IBGE isolada (parsing + cache) ---------------------
+class _FakeResp:
+    """Imita o objeto de resposta do httpx só com o que o módulo usa."""
+    def __init__(self, dados):
+        self._dados = dados
+
+    def raise_for_status(self):
+        pass
+
+    def json(self):
+        return self._dados
+
+
+def test_ibge_parsing_e_cache_em_disco(monkeypatch, tmp_path):
+    import ibge
+
+    # Payload no formato da API SIDRA: [cabeçalho, ...municípios].
+    payload = [
+        {"D1N": "Município (Código)", "V": "Valor"},                 # cabeçalho
+        {"D1N": "São Paulo - SP", "V": "11451245"},
+        {"D1N": "Santo André - SP", "V": "748919"},
+        {"D1N": "Linha inválida sem traço", "V": "x"},               # ignorada
+    ]
+    monkeypatch.setattr(ibge.httpx, "get", lambda *a, **k: _FakeResp(payload))
+    monkeypatch.setattr(ibge, "_ARQUIVO_CACHE", tmp_path / "pop.json")
+    ibge._cache.clear()
+
+    # força baixar da "API" mockada
+    assert ibge.carregar_populacao(forcar=True) == 2
+    assert ibge.populacao("São Paulo", "SP") == 11451245
+    assert ibge.populacao("Santo André", "SP") == 748919          # casa com acento
+    assert ibge.populacao("Cidade Inexistente", "SP") is None
+
+    # o cache em disco foi gravado e recarrega sem rede
+    assert (tmp_path / "pop.json").exists()
+    ibge._cache.clear()
+    assert ibge._carregar_cache_disco() is True
+    assert ibge.populacao("Sao Paulo", "SP") == 11451245          # casa sem acento

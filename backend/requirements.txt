@@ -1,0 +1,12 @@
+fastapi>=0.110
+uvicorn[standard]>=0.29
+sqlmodel>=0.0.16
+passlib[bcrypt]>=1.7
+# IMPORTANTE: o passlib 1.7.4 quebra com bcrypt>=4.1 (e 5.0) — o teste interno
+# de "wrap bug" passa uma senha longa e o bcrypt novo lança
+# "password cannot be longer than 72 bytes", derrubando cadastro/login.
+# Mantemos o bcrypt fixado numa versão compatível até migrar para outra lib.
+bcrypt==4.0.1
+python-jose[cryptography]>=3.3
+python-multipart>=0.0.9
+httpx>=0.27

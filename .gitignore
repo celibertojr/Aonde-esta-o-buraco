@@ -1,0 +1,27 @@
+# Banco de dados local
+*.db
+*.sqlite3
+
+# Cache gerado da população IBGE (recriado a partir da API SIDRA)
+backend/populacao_2022.json
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+env/
+
+# Variáveis de ambiente / segredos
+.env
+
+# Arquivos de memória do projeto (uso local com o Claude, não versionar)
+CLAUDE.md
+MEMORY.md
+STATUS.md
+PROMPT_INICIAL.md
+
+# Sistema operacional / editor
+.DS_Store
+.vscode/
+.idea/

@@ -1,0 +1,113 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>Onde está o buraco</title>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Oswald:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div class="hazard"></div>
+
+  <header>
+    <div class="marca">
+      <div class="pin"></div>
+      <h1>Onde está <span>o buraco</span></h1>
+    </div>
+    <nav>
+      <button id="navMapa" class="ativo" onclick="irPara('mapa')">Mapa</button>
+      <button id="navDados" onclick="irPara('dados')">Dados</button>
+      <span class="email" id="email" style="display:none"></span>
+      <button id="btnConta" class="conta" onclick="cliqueConta()">Entrar</button>
+    </nav>
+  </header>
+
+  <div class="corpo">
+    <!-- MAPA -->
+    <div id="view-mapa" class="view ativa">
+      <div id="map"></div>
+      <button class="toggle-calor" id="btnCalor" onclick="alternarCalor()">Mapa de calor</button>
+      <div class="legenda">
+        <b>Situação</b>
+        <div><i style="background:#f4c430"></i>Reportado</div>
+        <div><i style="background:#e63946"></i>Confirmado</div>
+        <div><i style="background:#3a9d6e"></i>Consertado</div>
+      </div>
+      <button class="fab" onclick="abrirReportar()">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+        Reportar
+      </button>
+    </div>
+
+    <!-- DADOS -->
+    <div id="view-dados" class="view">
+      <div class="secao-tit">Panorama</div>
+      <div class="cards" id="cards"></div>
+      <div class="secao-tit">Buracos por município <span style="opacity:.6">· normalizado pela população</span></div>
+      <div id="rank"></div>
+      <div class="fonte" id="fonte"></div>
+    </div>
+  </div>
+
+  <!-- SHEET REPORTAR -->
+  <div class="sheet-bg" id="sheetBg" onclick="fecharReportar()"></div>
+  <div class="sheet" id="sheet">
+    <h2>Reportar buraco</h2>
+    <div class="sub">Marque onde está o buraco. O tamanho é opcional.</div>
+    <div class="privac">🔒 <b>Sua foto não sai do aparelho.</b> Lemos apenas a localização gravada nela e descartamos a imagem na hora.</div>
+    <div class="grav" id="grav">
+      <button data-g="pequeno" class="sel"><span class="dot" style="background:#f4c430"></span>Pequeno</button>
+      <button data-g="médio"><span class="dot" style="background:#e08e0b"></span>Médio</button>
+      <button data-g="grande"><span class="dot" style="background:#e63946"></span>Grande</button>
+    </div>
+    <div class="opcoes">
+      <button class="opt primaria" onclick="usarGps()">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/><circle cx="12" cy="12" r="8"/></svg>
+        Minha<br>localização
+      </button>
+      <label class="opt" for="foto">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M3 7h4l2-2h6l2 2h4v12H3z"/><circle cx="12" cy="13" r="3.2"/></svg>
+        Ler de<br>uma foto
+      </label>
+      <input type="file" id="foto" accept="image/*" capture="environment">
+      <button class="opt" onclick="modoToqueMapa()">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 2C8 2 5 5 5 9c0 5 7 13 7 13s7-8 7-13c0-4-3-7-7-7z"/><circle cx="12" cy="9" r="2.3"/></svg>
+        Tocar<br>no mapa
+      </button>
+    </div>
+    <div class="detectado" id="detectado">
+      <div class="mun" id="detMun">—</div>
+      <small id="detCoord"></small>
+    </div>
+    <button class="enviar" id="btnEnviar" onclick="enviarRelato()">Enviar relato</button>
+    <div class="dica">Sem GPS? Toque em <b>"Tocar no mapa"</b> e clique no ponto.</div>
+  </div>
+
+  <!-- MODAL LOGIN -->
+  <div class="modal-bg" id="modalBg">
+    <div class="modal">
+      <div class="top">
+        <button class="fechar" onclick="fecharLogin()">×</button>
+        <h2 id="authTit">Entrar</h2>
+        <p id="authSub">Acesse para reportar buracos. Ver o mapa não exige conta.</p>
+      </div>
+      <div class="body">
+        <label>E-mail</label>
+        <input type="email" id="authEmail" placeholder="voce@email.com" autocomplete="email">
+        <label>Senha</label>
+        <input type="password" id="authSenha" placeholder="••••••••" autocomplete="current-password">
+        <button class="entrar" onclick="autenticar()" id="authBtn">Entrar</button>
+        <div class="alt" id="authAlt">Não tem conta? <a onclick="trocarAuth()">Cadastre-se</a></div>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast"></div>
+
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

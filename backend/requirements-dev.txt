@@ -1,0 +1,4 @@
+# Dependências apenas de desenvolvimento/teste (não exigidas em produção).
+-r requirements.txt
+pytest>=8.0
+packaging>=21   # usado por check_requirements.py para validar versões
