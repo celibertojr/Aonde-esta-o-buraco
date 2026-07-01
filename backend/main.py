@@ -12,6 +12,7 @@ Rodar localmente:
 Depois abra http://127.0.0.1:8000  (a API fica em /api e a doc em /docs).
 """
 from contextlib import asynccontextmanager
+from datetime import datetime, timezone, timedelta
 from math import radians, sin, cos, asin, sqrt
 from pathlib import Path
 
@@ -21,16 +22,19 @@ from fastapi.security import OAuth2PasswordRequestForm
 from fastapi.staticfiles import StaticFiles
 from sqlmodel import Session, select
 
-from database import criar_tabelas, get_session
+from database import criar_tabelas, migrar, get_session
 from models import Usuario, Buraco, UsuarioCriar, BuracoCriar
 from security import hash_senha, conferir_senha, criar_token, usuario_atual
 import ibge
+import renda
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    # startup: cria as tabelas e aquece o cache de população (falha em silêncio).
+    # startup: cria/migra as tabelas e aquece os caches do IBGE (falham em silêncio).
     criar_tabelas()
+    migrar()
     ibge.carregar_populacao()
+    renda.carregar()          # renda per capita por município (camada do mapa)
     yield
     # shutdown: nada a fazer por enquanto.
 
@@ -44,7 +48,8 @@ app.add_middleware(
     allow_origins=["*"], allow_methods=["*"], allow_headers=["*"],
 )
 
-RAIO_DEDUP_M = 15.0   # relatos a menos de 15 m são tratados como o mesmo buraco
+RAIO_DEDUP_M = 15.0            # relatos a menos de 15 m são tratados como o mesmo buraco
+JANELA_ATIVIDADE_DIAS = 180   # buraco "some" após ~6 meses sem nova confirmação
 
 
 # --------------------------- utilidades ---------------------------
@@ -54,6 +59,28 @@ def distancia_m(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
     dlat, dlon = radians(lat2 - lat1), radians(lon2 - lon1)
     a = sin(dlat / 2) ** 2 + cos(radians(lat1)) * cos(radians(lat2)) * sin(dlon / 2) ** 2
     return 2 * R * asin(sqrt(a))
+
+
+def _utc(dt):
+    """Datetime timezone-aware em UTC (registros antigos podem ser naive)."""
+    if dt is None:
+        return None
+    return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+
+
+def _buracos_ativos(session: Session):
+    """
+    Buracos com atividade nos últimos JANELA_ATIVIDADE_DIAS dias. Sem apagar nada:
+    o que passou do prazo apenas deixa de aparecer (no mapa e nas estatísticas).
+    Uma nova confirmação renova a atividade e traz o buraco de volta.
+    """
+    limite = datetime.now(timezone.utc) - timedelta(days=JANELA_ATIVIDADE_DIAS)
+    ativos = []
+    for b in session.exec(select(Buraco)).all():
+        ref = _utc(b.atualizado_em or b.criado_em)
+        if ref is None or ref >= limite:
+            ativos.append(b)
+    return ativos
 
 
 # --------------------------- autenticação ---------------------------
@@ -81,8 +108,8 @@ def login(form: OAuth2PasswordRequestForm = Depends(), session: Session = Depend
 # --------------------------- buracos ---------------------------
 @app.get("/api/buracos")
 def listar_buracos(session: Session = Depends(get_session)):
-    """Mapa público: leitura aberta, sem necessidade de login."""
-    return session.exec(select(Buraco)).all()
+    """Mapa público: leitura aberta. Só buracos ativos (últimos ~6 meses)."""
+    return _buracos_ativos(session)
 
 
 @app.post("/api/buracos")
@@ -108,6 +135,7 @@ def criar_buraco(
     for b in candidatos:
         if distancia_m(dados.lat, dados.lon, b.lat, b.lon) <= RAIO_DEDUP_M:
             b.confirmacoes += 1
+            b.atualizado_em = datetime.now(timezone.utc)   # renova a atividade
             if b.confirmacoes >= 3 and b.status == "reportado":
                 b.status = "confirmado"   # 3+ relatos => confirmado pela comunidade
             session.add(b)
@@ -133,6 +161,7 @@ def confirmar(buraco_id: int, usuario: Usuario = Depends(usuario_atual),
     if not buraco:
         raise HTTPException(404, "Buraco não encontrado")
     buraco.confirmacoes += 1
+    buraco.atualizado_em = datetime.now(timezone.utc)   # renova a atividade
     if buraco.confirmacoes >= 3 and buraco.status == "reportado":
         buraco.status = "confirmado"
     session.add(buraco)
@@ -147,25 +176,26 @@ def marcar_consertado(buraco_id: int, usuario: Usuario = Depends(usuario_atual),
     buraco = session.get(Buraco, buraco_id)
     if not buraco:
         raise HTTPException(404, "Buraco não encontrado")
-    buraco.status = "consertado"
+    if buraco.status != "consertado":
+        buraco.status = "consertado"
+        buraco.consertado_em = datetime.now(timezone.utc)
+    buraco.atualizado_em = datetime.now(timezone.utc)   # renova a atividade
     session.add(buraco)
     session.commit()
     session.refresh(buraco)
     return buraco
 
 
-# --------------------- estatísticas + camada IBGE (v1) ---------------------
+# --------------------- estatísticas + camadas IBGE ---------------------
 @app.get("/api/estatisticas")
 def estatisticas(session: Session = Depends(get_session)):
-    """
-    Resumo geral + agregação por município, normalizada pela população do IBGE.
-    """
-    buracos = session.exec(select(Buraco)).all()
+    """Resumo geral + agregação por município (população e renda do IBGE)."""
+    buracos = _buracos_ativos(session)   # coerente com o mapa
     total = len(buracos)
     confirmados = sum(1 for b in buracos if b.status == "confirmado")
     consertados = sum(1 for b in buracos if b.status == "consertado")
 
-    # agrega por (município, uf)
+    # agrega a contagem por (município, uf)
     por_mun: dict[tuple[str, str], int] = {}
     for b in buracos:
         if b.municipio:
@@ -174,13 +204,15 @@ def estatisticas(session: Session = Depends(get_session)):
 
     ranking = []
     for (municipio, uf), n in por_mun.items():
-        pop = ibge.populacao(municipio, uf)   # vem do IBGE/SIDRA (cacheado)
+        pop = ibge.populacao(municipio, uf)          # IBGE/SIDRA (cacheado)
+        renda_mun = renda.renda_por_nome(municipio, uf)
         ranking.append({
             "municipio": municipio,
             "uf": uf,
             "buracos": n,
             "populacao": pop,
             "por_100k": round(n / pop * 100_000, 1) if pop else None,
+            "renda": round(renda_mun, 0) if renda_mun else None,   # comparação indireta
         })
     ranking.sort(key=lambda r: r["buracos"], reverse=True)
 
@@ -191,6 +223,23 @@ def estatisticas(session: Session = Depends(get_session)):
         "taxa_conserto": round(consertados / total * 100, 1) if total else 0,
         "por_municipio": ranking,
         "fonte_populacao": "IBGE, Censo 2022 — tabela SIDRA 4714, variável 93",
+        "fonte_renda": renda.status()["fonte"],
+    }
+
+
+# --------------------- camada de renda (IBGE, por município) ---------------------
+@app.get("/api/renda")
+def renda_por_municipio():
+    """
+    Renda média per capita por município (para colorir o mapa).
+    Retorna um dicionário {codigo_ibge: renda}. Leitura pública, cacheada.
+    """
+    d = renda.dados()
+    return {
+        "ok": bool(d),
+        "n": len(d),
+        "fonte": renda.status()["fonte"],
+        "dados": {cod: v["renda"] for cod, v in d.items()},
     }
 
 

@@ -12,10 +12,24 @@ let token = localStorage.getItem("token") || null;
 let email = localStorage.getItem("email") || null;
 let gravSel = "pequeno";
 let pendente = null;      // ponto aguardando envio
-let modoToque = false;
 let modoCalor = false;
 let modoCadastro = false;
 let layerPinos, layerCalor;
+
+// camada de renda (choropleth por município)
+let modoRenda = false;
+let rendaDados = null;        // {codigo_ibge: renda}
+let rendaQuebras = null;      // 4 limites (quintis) -> 5 faixas de cor
+let layerRenda = null;        // grupo com as malhas já desenhadas
+let ufsRenda = new Set();     // UFs já baixadas/desenhadas
+let _rendaTimer = null, _ultimoCentroGeo = null;
+
+// relatos em memória + filtros + marcadores (deep link / compartilhar)
+let todosBuracos = [];
+let marcadores = {};
+let deepLinkFeito = false;
+let filtroStatus = "todos";     // todos|reportado|confirmado|consertado
+let filtroPeriodo = 0;          // 0 = sempre; senão em dias (7, 30)
 
 // ---- mapa ----
 const map = L.map("map", { zoomControl:true }).setView([-23.665, -46.54], 13);
@@ -44,23 +58,68 @@ async function api(rota, opcoes = {}){
 
 async function carregarBuracos(){
   try{
-    const lista = await api("/api/buracos");
-    desenhar(lista);
+    todosBuracos = await api("/api/buracos") || [];
+    aplicarFiltros();
+    if(!deepLinkFeito){ deepLinkFeito = true; abrirDeepLink(); }
   }catch(e){ toast("Não consegui carregar o mapa: " + e.message); }
 }
 
+// aplica os filtros (status/período) sobre a lista em memória e redesenha
+function aplicarFiltros(){
+  const agora = Date.now();
+  const filtrados = todosBuracos.filter(b=>{
+    if(filtroStatus !== "todos" && b.status !== filtroStatus) return false;
+    if(filtroPeriodo > 0){
+      const t = new Date(b.criado_em).getTime();
+      if(isFinite(t) && (agora - t) > filtroPeriodo*86400000) return false;
+    }
+    return true;
+  });
+  desenhar(filtrados);
+}
+
 function desenhar(lista){
-  layerPinos.clearLayers(); layerCalor.clearLayers();
+  layerPinos.clearLayers(); layerCalor.clearLayers(); marcadores = {};
   lista.forEach(b=>{
     const mk = L.marker([b.lat, b.lon], { icon:pinIcon(b.status) });
-    mk.bindPopup(popup(b));
+    mk.bindPopup(()=>popup(b));      // função => recalcula os dias ao abrir
     layerPinos.addLayer(mk);
+    marcadores[b.id] = mk;
     if(b.status !== "consertado"){
       layerCalor.addLayer(L.circle([b.lat, b.lon], {
         radius: 40 + (b.confirmacoes||1)*22, stroke:false, fillColor:"#e63946", fillOpacity:0.18
       }));
     }
   });
+}
+
+function _copiar(txt, msg, rotulo){
+  if(navigator.clipboard && navigator.clipboard.writeText)
+    navigator.clipboard.writeText(txt).then(()=>toast(msg)).catch(()=>prompt(rotulo, txt));
+  else prompt(rotulo, txt);
+}
+function compartilhar(b){
+  _copiar(location.origin + location.pathname + "?b=" + b.id, "Link copiado!", "Copie o link:");
+}
+function reclamar(b){
+  const g = `https://www.google.com/maps?q=${b.lat},${b.lon}`;
+  const txt =
+    `Solicito o reparo de um buraco em via pública.\n`+
+    `Local: ${b.municipio||"(não identificado)"}${b.uf?(" - "+b.uf):""}\n`+
+    `Coordenadas: ${b.lat.toFixed(6)}, ${b.lon.toFixed(6)}\n`+
+    `Mapa: ${g}\n`+
+    `(Registrado na plataforma colaborativa "Onde está o buraco".)`;
+  _copiar(txt, "Texto de reclamação copiado.", "Copie o texto da reclamação:");
+}
+
+// abre o buraco indicado por ?b=<id> (link compartilhado)
+function abrirDeepLink(){
+  const id = new URLSearchParams(location.search).get("b");
+  if(id && marcadores[id]){
+    const mk = marcadores[id];
+    map.setView(mk.getLatLng(), 17);
+    mk.openPopup();
+  }
 }
 
 function popup(b){
@@ -71,6 +130,8 @@ function popup(b){
     <div class="pop-acts">
       <button class="pop-ok">Confirmar</button>
       <button class="pop-fix">Consertado</button>
+      <button class="pop-share">Compartilhar</button>
+      <button class="pop-rec">Reclamar</button>
     </div>`;
   w.querySelector(".pop-ok").onclick = async ()=>{
     if(!exigeLogin()) return;
@@ -82,6 +143,8 @@ function popup(b){
     try{ await api(`/api/buracos/${b.id}/consertado`, {method:"POST"}); map.closePopup(); await carregarBuracos(); toast("Marcado como consertado."); }
     catch(e){ toast(e.message); }
   };
+  w.querySelector(".pop-share").onclick = ()=>compartilhar(b);
+  w.querySelector(".pop-rec").onclick = ()=>reclamar(b);
   return w;
 }
 
@@ -102,10 +165,152 @@ function alternarCalor(){
   else { map.removeLayer(layerCalor); map.addLayer(layerPinos); }
 }
 
+// ---- filtros do mapa (status / período) ----
+function alternarFiltros(){
+  const aberto = document.getElementById("filtros").classList.toggle("open");
+  document.getElementById("btnFiltros").classList.toggle("on", aberto);
+}
+function setFiltroStatus(s){
+  filtroStatus = s;
+  document.querySelectorAll("#filStatus .chip").forEach(c=>c.classList.toggle("on", c.dataset.v===s));
+  aplicarFiltros();
+}
+function setFiltroPeriodo(d){
+  filtroPeriodo = d;
+  document.querySelectorAll("#filPeriodo .chip").forEach(c=>c.classList.toggle("on", (+c.dataset.v)===d));
+  aplicarFiltros();
+}
+
+// ---- camada de RENDA (choropleth por município, IBGE) ----
+// Só dado municipal por API leve (princípio nº 3). A renda vem do backend
+// (/api/renda, cacheado da SIDRA) e a malha de municípios da API do IBGE.
+const RENDA_CORES = ["#eaf0f6","#bcd0e5","#7fa8cf","#3f7cb5","#1d4e89"]; // pobre -> rico
+
+async function alternarRenda(){
+  modoRenda = !modoRenda;
+  const btn = document.getElementById("btnRenda");
+  const leg = document.getElementById("legRenda");
+  btn.classList.toggle("on", modoRenda);
+  if(!modoRenda){
+    if(layerRenda) map.removeLayer(layerRenda);
+    leg.classList.remove("on");
+    return;
+  }
+  try{
+    await carregarRendaDados();
+  }catch(e){
+    toast(e.message); modoRenda = false; btn.classList.remove("on"); return;
+  }
+  if(!rendaDados || Object.keys(rendaDados).length === 0){
+    toast("Camada de renda indisponível. Confira a tabela SIDRA em renda.py.");
+    modoRenda = false; btn.classList.remove("on"); return;
+  }
+  if(!layerRenda) layerRenda = L.layerGroup();
+  map.addLayer(layerRenda);
+  montarLegendaRenda(); leg.classList.add("on");
+  await desenharRendaDoCentro();
+}
+
+async function carregarRendaDados(){
+  if(rendaDados) return;
+  const r = await api("/api/renda");
+  if(!r || !r.ok) throw new Error("Renda indisponível: confira a tabela SIDRA em renda.py.");
+  rendaDados = r.dados || {};
+  rendaQuebras = quintis(Object.values(rendaDados));
+}
+
+function quintis(vals){
+  const v = vals.filter(x=>isFinite(x)).sort((a,b)=>a-b);
+  if(!v.length) return [0,0,0,0];
+  const q = p => v[Math.min(v.length-1, Math.floor(p*v.length))];
+  return [q(0.2), q(0.4), q(0.6), q(0.8)];
+}
+
+function corRenda(val){
+  if(val==null || !isFinite(val)) return "#6b7280";     // cinza = sem dado
+  const b = rendaQuebras || [0,0,0,0];
+  if(val <= b[0]) return RENDA_CORES[0];
+  if(val <= b[1]) return RENDA_CORES[1];
+  if(val <= b[2]) return RENDA_CORES[2];
+  if(val <= b[3]) return RENDA_CORES[3];
+  return RENDA_CORES[4];
+}
+
+function codMun(f){
+  const p = f.properties || {};
+  return String(p.codarea || p.CD_MUN || p.geocodigo || f.id || "").trim();
+}
+
+async function ufDoCentro(){
+  const c = map.getCenter();
+  const g = await reverseGeocode(c.lat, c.lng);
+  return g ? g.uf : null;
+}
+
+async function desenharRendaDoCentro(){
+  _ultimoCentroGeo = map.getCenter();
+  const uf = await ufDoCentro();
+  if(!uf){ toast("Não identifiquei o estado no centro do mapa."); return; }
+  if(ufsRenda.has(uf)) return;
+  toast("Carregando renda de " + uf + "…");
+  let geo;
+  try{
+    const url = `https://servicodados.ibge.gov.br/api/v3/malhas/estados/${uf}`+
+                `?formato=application/vnd.geo+json&intrarregiao=municipio&resolucao=2`;
+    const r = await fetch(url);
+    geo = await r.json();
+  }catch(_){ toast("Não consegui baixar a malha de municípios ("+uf+")."); return; }
+
+  const camada = L.geoJSON(geo, {
+    style: f => ({ color:"#22262b", weight:0.6, fillColor:corRenda(rendaDados[codMun(f)]), fillOpacity:0.32 }),
+    onEachFeature: (f, lyr) => {
+      const val = rendaDados[codMun(f)];
+      const p = f.properties || {};
+      const nome = p.nome || p.NOME || p.NM_MUN || "Município";
+      lyr.bindPopup(`<b>${nome}</b><br>` +
+        (val!=null ? "R$ " + Math.round(val).toLocaleString("pt-BR") + " / pessoa (média)" : "sem dado de renda"));
+    }
+  });
+  layerRenda.addLayer(camada);
+  ufsRenda.add(uf);
+  if(layerRenda.bringToBack) layerRenda.bringToBack();
+}
+
+function montarLegendaRenda(){
+  const b = rendaQuebras || [0,0,0,0];
+  const rs = n => "R$ " + Math.round(n).toLocaleString("pt-BR");
+  const faixas = [
+    "até " + rs(b[0]),
+    rs(b[0]) + "–" + rs(b[1]),
+    rs(b[1]) + "–" + rs(b[2]),
+    rs(b[2]) + "–" + rs(b[3]),
+    "acima de " + rs(b[3]),
+  ];
+  let html = "<b>Renda média per capita</b>";
+  for(let i=4;i>=0;i--) html += `<div><i style="background:${RENDA_CORES[i]}"></i>${faixas[i]}</div>`;
+  html += `<div><i style="background:#6b7280"></i>sem dado</div>`;
+  html += "<small>IBGE/SIDRA · pobre → rico</small>";
+  document.getElementById("legRenda").innerHTML = html;
+}
+
+// ao mover/zoom, se a renda estiver ligada, carrega a UF que entrou no centro
+map.on("moveend", ()=>{
+  if(!modoRenda || !layerRenda) return;
+  clearTimeout(_rendaTimer);
+  _rendaTimer = setTimeout(()=>{
+    const c = map.getCenter();
+    if(_ultimoCentroGeo &&
+       Math.abs(c.lat-_ultimoCentroGeo.lat) < 0.15 &&
+       Math.abs(c.lng-_ultimoCentroGeo.lng) < 0.15) return;   // evita chamar demais o Nominatim
+    desenharRendaDoCentro();
+  }, 1200);
+});
+
 // ---- reportar ----
 function abrirReportar(){
   if(!exigeLogin()) return;
   pendente = null;
+  ocultarErroFoto();
   document.getElementById("detectado").classList.remove("show");
   document.getElementById("btnEnviar").classList.remove("show");
   document.getElementById("sheetBg").classList.add("open");
@@ -114,41 +319,49 @@ function abrirReportar(){
 function fecharReportar(){
   document.getElementById("sheetBg").classList.remove("open");
   document.getElementById("sheet").classList.remove("open");
-  modoToque = false;
 }
-function usarGps(){
-  if(!navigator.geolocation){ toast("Seu navegador não tem GPS."); return; }
-  toast("Obtendo localização…");
-  navigator.geolocation.getCurrentPosition(
-    p => definirPonto(p.coords.latitude, p.coords.longitude, "GPS do aparelho"),
-    () => toast("GPS indisponível — use 'tocar no mapa'."),
-    { enableHighAccuracy:true, timeout:8000 }
-  );
-}
-function modoToqueMapa(){ modoToque = true; fecharReportar(); toast("Toque no mapa para marcar o buraco."); }
-map.on("click", e=>{
-  if(modoToque){
-    modoToque = false;
-    document.getElementById("sheetBg").classList.add("open");
-    document.getElementById("sheet").classList.add("open");
-    definirPonto(e.latlng.lat, e.latlng.lng, "marcado no mapa");
-  }
+
+// Único caminho de localização: a FOTO. Tirar na hora ou enviar um arquivo.
+// Lemos a coordenada do EXIF (JPEG/HEIC) no navegador e DESCARTAMOS a imagem.
+document.getElementById("fotoCam").addEventListener("change", e=>{
+  const f = e.target.files[0]; e.target.value = ""; processarFoto(f);
+});
+document.getElementById("fotoArq").addEventListener("change", e=>{
+  const f = e.target.files[0]; e.target.value = ""; processarFoto(f);
 });
 
-// foto -> lê o GPS do EXIF no navegador e DESCARTA a imagem
-document.getElementById("foto").addEventListener("change", async e=>{
-  const f = e.target.files[0]; if(!f) return;
+async function processarFoto(arquivo){
+  if(!arquivo) return;
+  ocultarErroFoto();
   toast("Lendo a localização da foto…");
-  try{
-    const g = await lerGpsExif(f);
-    if(g) definirPonto(g.lat, g.lon, "EXIF da foto");
-    else  toast("Foto sem GPS — use 'minha localização' ou 'tocar no mapa'.");
-  }catch(_){ toast("Não consegui ler o GPS dessa foto."); }
-  e.target.value = "";   // a imagem nunca é guardada nem enviada
-});
+  let g = null;
+  try{ g = await lerGpsFoto(arquivo); }catch(_){ g = null; }
+  if(g && isFinite(g.lat) && isFinite(g.lon)){
+    definirPonto(g.lat, g.lon, "coordenada da foto");
+  }else{
+    mostrarErroFoto(
+      "Esta foto não tem <b>coordenadas de GPS</b>, então não dá para localizar o buraco.<br>" +
+      "Motivos comuns: a <b>localização estava desligada</b> ao tirar a foto; a imagem foi " +
+      "<b>reenviada por WhatsApp/Instagram</b> (que apagam o GPS); ou o aparelho não salva a " +
+      "localização nas fotos.<br>Ligue a localização da câmera e tire uma foto nova no local do buraco."
+    );
+    toast("Foto sem coordenadas de GPS.");
+  }
+}
+
+function mostrarErroFoto(html){
+  const el = document.getElementById("erroFoto");
+  el.innerHTML = html; el.classList.add("show");
+  document.getElementById("detectado").classList.remove("show");
+  document.getElementById("btnEnviar").classList.remove("show");
+}
+function ocultarErroFoto(){
+  document.getElementById("erroFoto").classList.remove("show");
+}
 
 // define o ponto pendente e busca o município por reverse geocoding (OSM)
 async function definirPonto(lat, lon, fonte){
+  ocultarErroFoto();
   pendente = { lat, lon, municipio:null, uf:null };
   document.getElementById("detMun").textContent = "Identificando município…";
   document.getElementById("detCoord").textContent = `${lat.toFixed(5)}, ${lon.toFixed(5)} · ${fonte}`;
@@ -286,18 +499,22 @@ async function carregarDados(){
         `<div class="vazio">Ainda não há buracos reportados.<br>Abra o mapa e seja o primeiro a marcar um.</div>`;
     } else {
       const maxN = Math.max(...linhas.map(l=>l.buracos), 1);
+      const brl = n => "R$ " + Number(n).toLocaleString("pt-BR");
       document.getElementById("rank").innerHTML =
-        `<div class="rank">` + linhas.map(l=>`
-          <div class="rank-l">
+        `<div class="rank">` + linhas.map(l=>{
+          const p = [l.populacao ? l.por_100k+" por 100 mil hab" : "pop. n/d"];
+          if(l.renda) p.push("renda " + brl(l.renda));
+          return `<div class="rank-l">
             <div class="rank-mun">${l.municipio}<span class="rank-uf">${l.uf||""}</span></div>
             <div class="rank-n">${l.buracos}</div>
-            <div class="rank-sub">${l.populacao ? l.populacao.toLocaleString("pt-BR")+" hab · "+l.por_100k+" por 100 mil hab" : "população não disponível"}</div>
+            <div class="rank-sub">${p.join(" · ")}</div>
             <div class="barra"><div style="width:${l.buracos/maxN*100}%"></div></div>
-          </div>`).join("") + `</div>`;
+          </div>`;
+        }).join("") + `</div>`;
     }
     document.getElementById("fonte").innerHTML =
-      `Fonte da população: ${d.fonte_populacao}.<br>`+
-      `A normalização por 100 mil habitantes evita confundir <i>mais relatos</i> com <i>mais buracos</i>.`;
+      `Fontes: população — ${d.fonte_populacao}; renda — ${d.fonte_renda||"IBGE/SIDRA"}.<br>`+
+      `A renda é um dado <i>comparativo</i>: ajuda a investigar se áreas mais pobres esperam mais pelo conserto.`;
   }catch(e){ toast("Não consegui carregar os dados: " + e.message); }
 }
 
@@ -307,8 +524,21 @@ function toast(msg){
   clearTimeout(t._t); t._t = setTimeout(()=>t.classList.remove("show"), 2600);
 }
 
-// ---- leitor de EXIF-GPS em JS puro (JPEG). Para HEIC do iPhone, troque pela
-//      biblioteca 'exifr' (https://github.com/MikeKovarik/exifr) ----
+// ---- leitura de GPS da foto ----
+// Primeiro tenta o 'exifr' (cobre JPEG e HEIC do iPhone). Se a biblioteca não
+// tiver carregado (ex.: offline), cai no leitor caseiro de JPEG abaixo.
+async function lerGpsFoto(arquivo){
+  if(window.exifr && typeof window.exifr.gps === "function"){
+    const r = await window.exifr.gps(arquivo);
+    if(r && r.latitude != null && r.longitude != null){
+      return { lat: r.latitude, lon: r.longitude };
+    }
+    return null;
+  }
+  return await lerGpsExif(arquivo);
+}
+
+// ---- leitor de EXIF-GPS em JS puro (apenas JPEG), usado como fallback ----
 async function lerGpsExif(arquivo){
   const v = new DataView(await arquivo.arrayBuffer());
   if(v.getUint16(0) !== 0xFFD8) return null;            // não é JPEG

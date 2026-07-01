@@ -36,6 +36,8 @@ class Buraco(SQLModel, table=True):
     confirmacoes: int = Field(default=1)              # votos da comunidade
     user_id: int = Field(foreign_key="usuario.id")
     criado_em: datetime = Field(default_factory=_agora_utc)
+    atualizado_em: datetime = Field(default_factory=_agora_utc)  # última atividade (nova confirmação)
+    consertado_em: Optional[datetime] = Field(default=None)      # quando virou "consertado"
 
 
 # --------- esquemas de entrada (o que a API aceita receber) ---------

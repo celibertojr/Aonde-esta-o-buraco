@@ -1,9 +1,11 @@
 # Onde está o buraco
 
 Plataforma colaborativa para mapear buracos em vias públicas no Brasil.
-Qualquer pessoa vê o mapa; usuários cadastrados reportam. A localização é
-obtida no navegador (GPS do aparelho ou EXIF da foto) e **a foto nunca é
-enviada nem armazenada** — só a coordenada chega ao servidor.
+Qualquer pessoa vê o mapa; usuários cadastrados reportam. Por enquanto, o único
+jeito de reportar é por **foto** (tirada na hora ou enviada): a coordenada vem
+do **EXIF/GPS da própria imagem**, lida no navegador. **A foto nunca é enviada
+nem armazenada** — só a coordenada chega ao servidor. Se a foto não tiver
+coordenadas, o app não envia nada e mostra um erro explicando o motivo.
 
 ## Arquitetura
 
@@ -15,6 +17,7 @@ onde-esta-o-buraco/
 │   ├── database.py            # engine SQLite (buracos.db)
 │   ├── security.py            # bcrypt + JWT
 │   ├── ibge.py                # população municipal (Censo 2022, SIDRA 4714) + cache
+│   ├── renda.py               # renda média per capita por município (SIDRA) + cache
 │   ├── check_requirements.py  # verifica Python, dependências e compatibilidades
 │   ├── requirements.txt       # dependências de runtime
 │   ├── requirements-dev.txt   # runtime + testes
@@ -23,7 +26,7 @@ onde-esta-o-buraco/
 ├── frontend/                  # HTML/CSS/JS puro + Leaflet
 │   ├── index.html
 │   ├── style.css
-│   └── app.js                 # mapa, reportar, EXIF no cliente, reverse geocoding
+│   └── app.js                 # mapa, reportar (só foto: exifr lê GPS), reverse geocoding
 ├── dev.bat / dev.ps1 / dev.sh # script de desenvolvimento (menu + subcomandos)
 └── publicar.bat               # commit + push para o GitHub via SSH (Windows)
 ```
@@ -103,7 +106,59 @@ da resposta da SIDRA. O `check_requirements.py` ainda valida a compatibilidade
 | `POST` | `/api/buracos` | token | registra um relato (deduplica em 15 m) |
 | `POST` | `/api/buracos/{id}/confirmar` | token | +1 confirmação |
 | `POST` | `/api/buracos/{id}/consertado` | token | marca como consertado |
-| `GET`  | `/api/estatisticas` | — | resumo + ranking por município (por 100 mil hab.) |
+| `GET`  | `/api/estatisticas` | — | resumo + ranking por município (por 100 mil hab., renda e tempo médio de conserto) |
+| `GET`  | `/api/renda` | — | renda média per capita por município (para colorir o mapa) |
+
+## Como reportar (só foto, por enquanto)
+
+No painel **Reportar** há duas opções, ambas baseadas em foto:
+
+- **Tirar foto** — abre a câmera (no celular) para fotografar o buraco na hora;
+- **Enviar foto** — escolhe uma imagem da galeria/disco.
+
+A foto precisa ter **coordenadas de GPS no EXIF**. A leitura usa a biblioteca
+[`exifr`](https://github.com/MikeKovarik/exifr), que cobre **JPEG e HEIC**
+(iPhone). Se a imagem não tiver coordenadas — localização desligada ao tirar,
+reenvio por WhatsApp/Instagram (que apagam o EXIF), ou aparelho que não grava a
+posição — o app **não envia nada** e exibe um erro explicando o motivo e como
+corrigir.
+
+## No mapa e na análise
+
+O foco é simples: **mostrar e registrar** buracos.
+
+- **Filtros:** botão *Filtros* para ver só um status (reportado/confirmado/
+  consertado) ou um período (7/30 dias).
+- **Compartilhar e reclamar:** no popup de um buraco dá para copiar um **link
+  direto** (`?b=<id>`) e um **texto de reclamação** pronto (com coordenadas e
+  link do Google Maps) para enviar à ouvidoria/156 da prefeitura.
+- **Marcar consertado:** é uma ação opcional do usuário — nem sempre vai
+  acontecer, e o sistema não depende disso.
+- Na tela **Dados**, o ranking por município traz a contagem de buracos, o valor
+  por 100 mil habitantes e a **renda média per capita** ao lado — uma comparação
+  *indireta* entre quantidade de buracos e renda, sem afirmações diretas.
+- **Mapa sempre atual:** um buraco sem nenhuma nova confirmação por ~6 meses
+  deixa de aparecer (nada é apagado — uma nova confirmação o traz de volta). Isso
+  mantém o mapa leve e barato de rodar, sem precisar de tela extra.
+
+## Camada de renda no mapa
+
+No mapa há o botão **Renda**, que sobrepõe um choropleth colorindo os
+**municípios** por **renda média per capita** (pobre → rico), na área visível.
+É a camada leve prevista pelo princípio nº 3 (só dado municipal por API): a
+renda vem do backend (`/api/renda`, cacheado da SIDRA) e os contornos dos
+municípios da [API de malhas do IBGE](https://servicodados.ibge.gov.br/api/docs/malhas?versao=3)
+(GeoJSON), carregada por UF conforme você navega. As faixas de cor são os
+quintis da renda, com legenda.
+
+> **Ajuste da tabela SIDRA.** O `renda.py` usa, por padrão, uma tabela de renda
+> per capita municipal que já retorna dados de imediato. Para trocar (ex.: fixar
+> a tabela do Censo 2022 quando confirmar o número no SIDRA), defina as
+> variáveis de ambiente `SIDRA_RENDA_TABELA` e `SIDRA_RENDA_PERIODO` — sem
+> editar código. Se a tabela vier vazia, a camada **avisa** em vez de quebrar.
+>
+> Zonas *dentro* da cidade (por setor censitário) exigem a malha pesada de
+> setores (shapefile) e ficam para a Fase 2.
 
 ## Privacidade (LGPD)
 
@@ -148,6 +203,7 @@ git push -u origin main
 ## Próximos passos (fase 2)
 
 - Migrar para PostgreSQL + PostGIS (buscas espaciais nativas, `ST_DWithin`).
-- Trocar o leitor de EXIF caseiro pela biblioteca `exifr` (cobre HEIC do iPhone).
+- Reavaliar fontes de localização além da foto (ex.: GPS do aparelho), se fizer
+  sentido para o produto.
 - Cruzar com vulnerabilidade socioeconômica por setor censitário (IBGE) e
   IPVS/SEADE.

@@ -28,6 +28,7 @@ def client(monkeypatch, tmp_path):
     """Sobe a app com banco temporário e cache de população mockado (sem rede)."""
     import database
     import ibge
+    import renda
     import main
 
     # Banco isolado por teste (arquivo novo no tmp do pytest).
@@ -41,6 +42,8 @@ def client(monkeypatch, tmp_path):
     ibge._cache.clear()
     ibge._cache.update(POP_FAKE)
     monkeypatch.setattr(ibge, "carregar_populacao", lambda forcar=False: len(ibge._cache))
+    renda._cache.clear()
+    monkeypatch.setattr(renda, "carregar", lambda forcar=False: 0)
 
     with TestClient(main.app) as c:   # o "with" dispara os eventos de startup
         yield c
@@ -159,3 +162,46 @@ def test_ibge_parsing_e_cache_em_disco(monkeypatch, tmp_path):
     ibge._cache.clear()
     assert ibge._carregar_cache_disco() is True
     assert ibge.populacao("Sao Paulo", "SP") == 11451245          # casa sem acento
+
+
+# --------------------- camada de renda (/api/renda) ---------------------
+def test_api_renda(client, monkeypatch):
+    import renda
+    monkeypatch.setattr(renda, "_cache", {
+        "3550308": {"nome": "São Paulo", "uf": "SP", "renda": 1500.0},
+        "3547809": {"nome": "Santo André", "uf": "SP", "renda": 1720.0},
+    })
+    r = client.get("/api/renda")
+    assert r.status_code == 200
+    j = r.json()
+    assert j["ok"] is True and j["n"] == 2
+    assert j["dados"]["3550308"] == 1500.0 and j["dados"]["3547809"] == 1720.0
+
+
+# --------------------- marcar consertado (ação simples) ---------------------
+def test_marcar_consertado(client):
+    auth = {"Authorization": f"Bearer {_token(client)}"}
+    b = client.post("/api/buracos", headers=auth, json={"lat": -23.66, "lon": -46.53,
+                    "municipio": "Santo André", "uf": "SP"}).json()
+    r = client.post(f"/api/buracos/{b['id']}/consertado", headers=auth).json()
+    assert r["status"] == "consertado"
+    d = client.get("/api/estatisticas").json()
+    assert d["consertados"] == 1
+    sa = next(x for x in d["por_municipio"] if x["municipio"] == "Santo André")
+    assert sa["buracos"] == 1 and "renda" in sa
+
+
+# --------------------- expiração ~6 meses sem confirmação ---------------------
+def test_expiracao_por_inatividade(client):
+    from datetime import datetime, timezone, timedelta
+    from sqlmodel import Session
+    import database, models
+    auth = {"Authorization": f"Bearer {_token(client)}"}
+    b = client.post("/api/buracos", headers=auth, json={"lat": -23.7, "lon": -46.7}).json()
+    assert any(x["id"] == b["id"] for x in client.get("/api/buracos").json())   # aparece novo
+    # envelhece a última atividade para 200 dias atrás
+    with Session(database.engine) as s:
+        obj = s.get(models.Buraco, b["id"])
+        obj.atualizado_em = datetime.now(timezone.utc) - timedelta(days=200)
+        s.add(obj); s.commit()
+    assert not any(x["id"] == b["id"] for x in client.get("/api/buracos").json())   # some

@@ -2,8 +2,9 @@
 *.db
 *.sqlite3
 
-# Cache gerado da população IBGE (recriado a partir da API SIDRA)
+# Caches gerados do IBGE (recriados a partir da API SIDRA)
 backend/populacao_2022.json
+backend/renda_municipios.json
 
 # Python
 __pycache__/

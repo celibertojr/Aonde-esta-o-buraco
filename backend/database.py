@@ -8,6 +8,7 @@ buscas espaciais nativas — aqui fazemos a deduplicação por cálculo de dist�
 em Python, o que é suficiente para o volume inicial).
 """
 from sqlmodel import SQLModel, create_engine, Session
+from sqlalchemy import text
 
 DATABASE_URL = "sqlite:///./buracos.db"
 
@@ -23,6 +24,23 @@ engine = create_engine(
 def criar_tabelas() -> None:
     """Cria as tabelas na primeira execução (idempotente)."""
     SQLModel.metadata.create_all(engine)
+
+
+def migrar() -> None:
+    """
+    Migrações leves e idempotentes para SQLite (sem Alembic nesta fase).
+    Adiciona colunas novas a bancos já existentes, para não perder dados.
+    """
+    with engine.connect() as con:
+        colunas = [linha[1] for linha in con.execute(text("PRAGMA table_info(buraco)"))]
+        if colunas:
+            if "consertado_em" not in colunas:
+                con.execute(text("ALTER TABLE buraco ADD COLUMN consertado_em DATETIME"))
+            if "atualizado_em" not in colunas:
+                con.execute(text("ALTER TABLE buraco ADD COLUMN atualizado_em DATETIME"))
+                # registros antigos: última atividade = data de criação
+                con.execute(text("UPDATE buraco SET atualizado_em = criado_em WHERE atualizado_em IS NULL"))
+            con.commit()
 
 
 def get_session():
