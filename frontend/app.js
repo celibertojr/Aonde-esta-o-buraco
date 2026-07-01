@@ -43,11 +43,33 @@ function pinIcon(status){
     iconSize:[22,22], iconAnchor:[11,22], popupAnchor:[0,-20] });
 }
 
+// escapa texto vindo de terceiros antes de inserir em innerHTML (anti-XSS):
+// municipio/uf/gravidade são digitados/derivados por usuários, nunca confiar.
+function esc(s){
+  return String(s ?? "").replace(/[&<>"']/g, c=>(
+    { "&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;", "'":"&#39;" }[c]));
+}
+
+// datas da API são UTC; se vierem sem fuso ("...T12:00:00"), anexa "Z" para o
+// navegador não interpretar como hora local (desviaria o filtro de período).
+function tsUTC(s){
+  if(!s) return NaN;
+  return new Date(/([Zz]|[+-]\d{2}:?\d{2})$/.test(s) ? s : s + "Z").getTime();
+}
+
 // ---- chamadas à API ----
 async function api(rota, opcoes = {}){
   opcoes.headers = opcoes.headers || {};
   if(token) opcoes.headers["Authorization"] = "Bearer " + token;
   const r = await fetch(API + rota, opcoes);
+  if(r.status === 401 && token){
+    // token inválido/expirado: encerra a sessão local e pede login de novo
+    token = null; email = null;
+    localStorage.removeItem("token"); localStorage.removeItem("email");
+    mostrarSessao();
+    document.getElementById("modalBg").classList.add("open");
+    throw new Error("Sua sessão expirou — entre novamente.");
+  }
   if(!r.ok){
     let msg = "Erro na requisição";
     try { msg = (await r.json()).detail || msg; } catch(_){}
@@ -70,7 +92,7 @@ function aplicarFiltros(){
   const filtrados = todosBuracos.filter(b=>{
     if(filtroStatus !== "todos" && b.status !== filtroStatus) return false;
     if(filtroPeriodo > 0){
-      const t = new Date(b.criado_em).getTime();
+      const t = tsUTC(b.criado_em);
       if(isFinite(t) && (agora - t) > filtroPeriodo*86400000) return false;
     }
     return true;
@@ -87,7 +109,7 @@ function desenhar(lista){
     marcadores[b.id] = mk;
     if(b.status !== "consertado"){
       layerCalor.addLayer(L.circle([b.lat, b.lon], {
-        radius: 40 + (b.confirmacoes||1)*22, stroke:false, fillColor:"#e63946", fillOpacity:0.18
+        radius: 40 + Math.min(b.confirmacoes||1, 15)*22, stroke:false, fillColor:"#e63946", fillOpacity:0.18
       }));
     }
   });
@@ -124,24 +146,26 @@ function abrirDeepLink(){
 
 function popup(b){
   const w = document.createElement("div");
-  w.innerHTML = `<span class="pop-st" style="color:${cores[b.status]}">${b.status}</span>
-    <br><b>${b.municipio||"local não identificado"}</b>${b.uf?(" · "+b.uf):""}
-    <br><small>${b.confirmacoes} confirmação(ões)${b.gravidade&&b.gravidade!=="nao_informado"?(" · "+b.gravidade):""}</small>
+  w.innerHTML = `<span class="pop-st" style="color:${cores[b.status]||"#888"}">${esc(b.status)}</span>
+    <br><b>${esc(b.municipio||"local não identificado")}</b>${b.uf?(" · "+esc(b.uf)):""}
+    <br><small>${b.confirmacoes} confirmação(ões)${b.gravidade&&b.gravidade!=="nao_informado"?(" · "+esc(b.gravidade)):""}</small>
     <div class="pop-acts">
       <button class="pop-ok">Confirmar</button>
       <button class="pop-fix">Consertado</button>
       <button class="pop-share">Compartilhar</button>
       <button class="pop-rec">Reclamar</button>
     </div>`;
-  w.querySelector(".pop-ok").onclick = async ()=>{
+  w.querySelector(".pop-ok").onclick = async (ev)=>{
     if(!exigeLogin()) return;
+    const bt = ev.currentTarget; bt.disabled = true;   // evita duplo clique
     try{ await api(`/api/buracos/${b.id}/confirmar`, {method:"POST"}); await carregarBuracos(); toast("Confirmação registrada."); }
-    catch(e){ toast(e.message); }
+    catch(e){ toast(e.message); bt.disabled = false; }
   };
-  w.querySelector(".pop-fix").onclick = async ()=>{
+  w.querySelector(".pop-fix").onclick = async (ev)=>{
     if(!exigeLogin()) return;
+    const bt = ev.currentTarget; bt.disabled = true;   // evita duplo clique
     try{ await api(`/api/buracos/${b.id}/consertado`, {method:"POST"}); map.closePopup(); await carregarBuracos(); toast("Marcado como consertado."); }
-    catch(e){ toast(e.message); }
+    catch(e){ toast(e.message); bt.disabled = false; }
   };
   w.querySelector(".pop-share").onclick = ()=>compartilhar(b);
   w.querySelector(".pop-rec").onclick = ()=>reclamar(b);
@@ -267,7 +291,7 @@ async function desenharRendaDoCentro(){
       const val = rendaDados[codMun(f)];
       const p = f.properties || {};
       const nome = p.nome || p.NOME || p.NM_MUN || "Município";
-      lyr.bindPopup(`<b>${nome}</b><br>` +
+      lyr.bindPopup(`<b>${esc(nome)}</b><br>` +
         (val!=null ? "R$ " + Math.round(val).toLocaleString("pt-BR") + " / pessoa (média)" : "sem dado de renda"));
     }
   });
@@ -380,6 +404,8 @@ async function definirPonto(lat, lon, fonte){
 
 async function enviarRelato(){
   if(!pendente) return;
+  const bt = document.getElementById("btnEnviar");
+  bt.disabled = true;   // evita duplo clique (duplicaria o relato)
   try{
     await api("/api/buracos", {
       method:"POST",
@@ -392,6 +418,7 @@ async function enviarRelato(){
     irPara("mapa");
     toast("Buraco reportado! Obrigado.");
   }catch(e){ toast(e.message); }
+  finally{ bt.disabled = false; }
 }
 
 document.querySelectorAll("#grav button").forEach(bt=>bt.addEventListener("click", ()=>{
@@ -503,9 +530,9 @@ async function carregarDados(){
       document.getElementById("rank").innerHTML =
         `<div class="rank">` + linhas.map(l=>{
           const p = [l.populacao ? l.por_100k+" por 100 mil hab" : "pop. n/d"];
-          if(l.renda) p.push("renda " + brl(l.renda));
+          if(l.renda != null) p.push("renda " + brl(l.renda));
           return `<div class="rank-l">
-            <div class="rank-mun">${l.municipio}<span class="rank-uf">${l.uf||""}</span></div>
+            <div class="rank-mun">${esc(l.municipio)}<span class="rank-uf">${esc(l.uf||"")}</span></div>
             <div class="rank-n">${l.buracos}</div>
             <div class="rank-sub">${p.join(" · ")}</div>
             <div class="barra"><div style="width:${l.buracos/maxN*100}%"></div></div>
@@ -529,12 +556,14 @@ function toast(msg){
 // tiver carregado (ex.: offline), cai no leitor caseiro de JPEG abaixo.
 async function lerGpsFoto(arquivo){
   if(window.exifr && typeof window.exifr.gps === "function"){
-    const r = await window.exifr.gps(arquivo);
-    if(r && r.latitude != null && r.longitude != null){
-      return { lat: r.latitude, lon: r.longitude };
-    }
-    return null;
+    try{
+      const r = await window.exifr.gps(arquivo);
+      if(r && r.latitude != null && r.longitude != null){
+        return { lat: r.latitude, lon: r.longitude };
+      }
+    }catch(_){ /* cai no leitor caseiro abaixo */ }
   }
+  // fallback JPEG: roda também quando o exifr falha ou não acha o GPS
   return await lerGpsExif(arquivo);
 }
 

@@ -4,9 +4,14 @@ Testes de fumaça ("smoke tests") — rodam OFFLINE, sem tocar na rede.
 Cobrem o essencial do MVP:
   - cadastro / login (bcrypt + JWT) e proteção de rota (401 sem token);
   - deduplicação espacial por Haversine (raio 15 m) e confirmação coletiva
-    (3+ relatos => status "confirmado");
+    (3+ USUÁRIOS DIFERENTES => status "confirmado"; autoconfirmação não soma);
+  - validação de entrada (lat/lon com faixa, gravidade fechada, UF real,
+    município sem HTML) — defesa contra XSS e dados inválidos;
+  - relato novo em buraco "consertado" REABRE o ciclo;
+  - datas serializadas em UTC com "Z" (filtro de período do mapa);
   - agregação de /api/estatisticas com normalização por população (IBGE);
-  - parsing da resposta da API SIDRA e cache em disco do módulo `ibge`.
+  - parsing da resposta da API SIDRA e cache em disco do módulo `ibge`;
+  - expiração por inatividade (~6 meses).
 
 Como rodar (a partir de backend/):
     pip install -r requirements-dev.txt
@@ -49,14 +54,18 @@ def client(monkeypatch, tmp_path):
         yield c
 
 
-def _token(client) -> str:
-    r = client.post("/api/cadastro", json={"email": "a@b.com", "senha": "123456"})
+def _token(client, email="a@b.com") -> str:
+    r = client.post("/api/cadastro", json={"email": email, "senha": "123456"})
     assert r.status_code == 200, r.text
     return r.json()["token"]
 
 
+def _auth(client, email) -> dict:
+    return {"Authorization": f"Bearer {_token(client, email)}"}
+
+
 def test_cadastro_login_e_protecao(client):
-    token = _token(client)
+    _token(client)
 
     # login no formato OAuth2 (campos 'username' e 'password')
     r = client.post("/api/login", data={"username": "a@b.com", "password": "123456"})
@@ -76,41 +85,96 @@ def test_cadastro_login_e_protecao(client):
 
 
 def test_dedup_e_confirmacao_coletiva(client):
-    token = _token(client)
-    auth = {"Authorization": f"Bearer {token}"}
+    a1 = _auth(client, "u1@b.com")
+    a2 = _auth(client, "u2@b.com")
+    a3 = _auth(client, "u3@b.com")
+    ponto = {"lat": -23.6639, "lon": -46.5383, "municipio": "Santo André", "uf": "SP"}
+    perto = {"lat": -23.66397, "lon": -46.53830, "municipio": "Santo André", "uf": "SP"}
 
     # 1º relato
-    r = client.post("/api/buracos", headers=auth, json={
-        "lat": -23.6639, "lon": -46.5383, "municipio": "Santo André", "uf": "SP",
-    })
-    b = r.json()
-    id1, conf1, status1 = b["id"], b["confirmacoes"], b["status"]
-    assert conf1 == 1 and status1 == "reportado"
+    b = client.post("/api/buracos", headers=a1, json=ponto).json()
+    id1 = b["id"]
+    assert b["confirmacoes"] == 1 and b["status"] == "reportado"
 
-    # ~8 m de distância => deve DEDUPLICAR (mesmo id, +1 confirmação)
-    r = client.post("/api/buracos", headers=auth, json={
-        "lat": -23.66397, "lon": -46.53830, "municipio": "Santo André", "uf": "SP",
-    })
-    b = r.json()
+    # ~8 m => deduplica; mas o MESMO usuário repetindo NÃO soma confirmação
+    b = client.post("/api/buracos", headers=a1, json=perto).json()
+    assert b["id"] == id1 and b["confirmacoes"] == 1
+
+    # usuários DIFERENTES somam: 2ª e 3ª confirmações => "confirmado"
+    b = client.post("/api/buracos", headers=a2, json=perto).json()
     assert b["id"] == id1 and b["confirmacoes"] == 2 and b["status"] == "reportado"
-
-    # 3ª confirmação => status "confirmado"
-    r = client.post("/api/buracos", headers=auth, json={
-        "lat": -23.66397, "lon": -46.53830, "municipio": "Santo André", "uf": "SP",
-    })
-    b = r.json()
-    assert b["confirmacoes"] == 3 and b["status"] == "confirmado"
+    b = client.post("/api/buracos", headers=a3, json=perto).json()
+    assert b["id"] == id1 and b["confirmacoes"] == 3 and b["status"] == "confirmado"
 
     # ponto distante (São Paulo) => NÃO deduplica (novo id)
-    r = client.post("/api/buracos", headers=auth, json={
+    r = client.post("/api/buracos", headers=a1, json={
         "lat": -23.5505, "lon": -46.6333, "municipio": "São Paulo", "uf": "SP",
     })
     assert r.json()["id"] != id1
 
 
+def test_confirmacao_unica_por_usuario(client):
+    a1 = _auth(client, "c1@b.com")
+    a2 = _auth(client, "c2@b.com")
+    b = client.post("/api/buracos", headers=a1, json={"lat": -23.9, "lon": -46.9}).json()
+
+    # o criador já conta como 1ª confirmação => confirmar de novo dá 409
+    assert client.post(f"/api/buracos/{b['id']}/confirmar", headers=a1).status_code == 409
+
+    # outro usuário confirma uma vez (200), a repetição dá 409
+    r = client.post(f"/api/buracos/{b['id']}/confirmar", headers=a2)
+    assert r.status_code == 200 and r.json()["confirmacoes"] == 2
+    assert client.post(f"/api/buracos/{b['id']}/confirmar", headers=a2).status_code == 409
+
+
+def test_validacao_de_entrada(client):
+    auth = _auth(client, "v@b.com")
+    ok = {"lat": -23.0, "lon": -46.0}
+
+    # lat/lon fora da faixa => 422
+    assert client.post("/api/buracos", headers=auth, json={"lat": 999, "lon": -46}).status_code == 422
+    assert client.post("/api/buracos", headers=auth, json={"lat": -23, "lon": -500}).status_code == 422
+    # gravidade fora da lista fechada => 422 (bloqueia HTML injetado)
+    assert client.post("/api/buracos", headers=auth, json={**ok, "gravidade": "<script>"}).status_code == 422
+    # UF que não é uma das 27 => 422
+    assert client.post("/api/buracos", headers=auth, json={**ok, "uf": "<x"}).status_code == 422
+    # município com HTML ou gigante => 422
+    assert client.post("/api/buracos", headers=auth, json={**ok, "municipio": "<img src=x>"}).status_code == 422
+    assert client.post("/api/buracos", headers=auth, json={**ok, "municipio": "x" * 300}).status_code == 422
+
+    # nome legítimo (com acento/apóstrofo) passa; UF é normalizada p/ maiúsculas
+    r = client.post("/api/buracos", headers=auth,
+                    json={**ok, "municipio": "Santa Bárbara d'Oeste", "uf": "sp"})
+    assert r.status_code == 200
+    assert r.json()["uf"] == "SP" and r.json()["municipio"] == "Santa Bárbara d'Oeste"
+
+
+def test_relato_novo_reabre_consertado(client):
+    a1 = _auth(client, "r1@b.com")
+    a2 = _auth(client, "r2@b.com")
+    ponto = {"lat": -23.95, "lon": -46.95}
+
+    b = client.post("/api/buracos", headers=a1, json=ponto).json()
+    client.post(f"/api/buracos/{b['id']}/consertado", headers=a1)
+
+    # relato novo no mesmo lugar => o buraco REABRE (novo ciclo de confirmação)
+    r = client.post("/api/buracos", headers=a2, json=ponto).json()
+    assert r["id"] == b["id"]
+    assert r["status"] == "reportado" and r["consertado_em"] is None
+    assert r["confirmacoes"] == 1
+
+
+def test_datas_serializadas_em_utc(client):
+    auth = _auth(client, "d@b.com")
+    client.post("/api/buracos", headers=auth, json={"lat": -23.1, "lon": -46.1})
+    b = client.get("/api/buracos").json()[0]
+    # sem o "Z" o navegador leria a data como hora local (filtro de período errado)
+    assert b["criado_em"].endswith("Z")
+    assert b["atualizado_em"].endswith("Z")
+
+
 def test_estatisticas_normaliza_por_populacao(client):
-    token = _token(client)
-    auth = {"Authorization": f"Bearer {token}"}
+    auth = _auth(client, "e@b.com")
     client.post("/api/buracos", headers=auth, json={
         "lat": -23.6639, "lon": -46.5383, "municipio": "Santo André", "uf": "SP",
     })
@@ -178,9 +242,18 @@ def test_api_renda(client, monkeypatch):
     assert j["dados"]["3550308"] == 1500.0 and j["dados"]["3547809"] == 1720.0
 
 
+def test_renda_num_conversao():
+    """_num aceita ponto decimal, vírgula decimal e milhar; lixo vira None."""
+    import renda
+    assert renda._num("767.02") == 767.02
+    assert renda._num("767,02") == 767.02
+    assert renda._num("1.234,56") == 1234.56
+    assert renda._num("...") is None and renda._num("-") is None and renda._num(None) is None
+
+
 # --------------------- marcar consertado (ação simples) ---------------------
 def test_marcar_consertado(client):
-    auth = {"Authorization": f"Bearer {_token(client)}"}
+    auth = _auth(client, "m@b.com")
     b = client.post("/api/buracos", headers=auth, json={"lat": -23.66, "lon": -46.53,
                     "municipio": "Santo André", "uf": "SP"}).json()
     r = client.post(f"/api/buracos/{b['id']}/consertado", headers=auth).json()
@@ -196,7 +269,7 @@ def test_expiracao_por_inatividade(client):
     from datetime import datetime, timezone, timedelta
     from sqlmodel import Session
     import database, models
-    auth = {"Authorization": f"Bearer {_token(client)}"}
+    auth = _auth(client, "x@b.com")
     b = client.post("/api/buracos", headers=auth, json={"lat": -23.7, "lon": -46.7}).json()
     assert any(x["id"] == b["id"] for x in client.get("/api/buracos").json())   # aparece novo
     # envelhece a última atividade para 200 dias atrás

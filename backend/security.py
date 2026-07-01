@@ -3,7 +3,7 @@ Autenticação: hashing de senha com bcrypt e emissão/validação de tokens JWT
 
 Em produção:
   - leia SECRET_KEY de uma variável de ambiente (os.environ) e NUNCA a versione;
-  - sirva tudo sob HTTPS (obrigatório, inclusive para a Geolocation API do site).
+  - sirva tudo sob HTTPS (obrigatório).
 """
 import os
 from datetime import datetime, timedelta, timezone

@@ -2,8 +2,8 @@
 "Onde está o buraco" — API + servidor do frontend.
 
 Privacidade por desenho: não existe nenhuma rota que receba imagem. O navegador
-lê a localização (GPS do aparelho ou EXIF da foto) e envia SOMENTE a coordenada.
-A foto nunca trafega nem é armazenada.
+lê a coordenada no EXIF da foto (única fonte de localização) e envia SOMENTE
+lat/lon. A foto nunca trafega nem é armazenada.
 
 Rodar localmente:
     cd backend
@@ -20,10 +20,12 @@ from fastapi import FastAPI, Depends, HTTPException, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.security import OAuth2PasswordRequestForm
 from fastapi.staticfiles import StaticFiles
+from sqlalchemy import or_, and_
+from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, select
 
 from database import criar_tabelas, migrar, get_session
-from models import Usuario, Buraco, UsuarioCriar, BuracoCriar
+from models import Usuario, Buraco, Confirmacao, UsuarioCriar, BuracoCriar
 from security import hash_senha, conferir_senha, criar_token, usuario_atual
 import ibge
 import renda
@@ -61,26 +63,61 @@ def distancia_m(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
     return 2 * R * asin(sqrt(a))
 
 
-def _utc(dt):
-    """Datetime timezone-aware em UTC (registros antigos podem ser naive)."""
-    if dt is None:
-        return None
-    return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
-
-
 def _buracos_ativos(session: Session):
     """
     Buracos com atividade nos últimos JANELA_ATIVIDADE_DIAS dias. Sem apagar nada:
     o que passou do prazo apenas deixa de aparecer (no mapa e nas estatísticas).
     Uma nova confirmação renova a atividade e traz o buraco de volta.
+
+    O filtro roda direto no SQL (nada de varrer a tabela inteira em Python).
+    O SQLite guarda os datetimes em UTC sem fuso ("naive"), então o limite
+    também vai naive para a comparação ficar consistente.
     """
-    limite = datetime.now(timezone.utc) - timedelta(days=JANELA_ATIVIDADE_DIAS)
-    ativos = []
-    for b in session.exec(select(Buraco)).all():
-        ref = _utc(b.atualizado_em or b.criado_em)
-        if ref is None or ref >= limite:
-            ativos.append(b)
-    return ativos
+    limite = (datetime.now(timezone.utc) - timedelta(days=JANELA_ATIVIDADE_DIAS)).replace(tzinfo=None)
+    return session.exec(
+        select(Buraco).where(
+            or_(
+                and_(Buraco.atualizado_em.is_not(None), Buraco.atualizado_em >= limite),
+                and_(Buraco.atualizado_em.is_(None), Buraco.criado_em >= limite),
+            )
+        )
+    ).all()
+
+
+def _confirmar_buraco(session: Session, buraco: Buraco, usuario: Usuario,
+                      *, silencioso: bool) -> Buraco:
+    """
+    Registra a confirmação de `usuario` no `buraco` — no máximo 1 por usuário
+    (tabela `confirmacao`; o criador do relato conta como a 1ª). Regras:
+      - buraco "consertado" REABRE: alguém está dizendo que o problema voltou
+        (novo ciclo: status "reportado", confirmações zeradas, consertado_em limpo);
+      - usuário repetido não soma voto, apenas renova a atividade. No fluxo de
+        relato (dedup) isso é silencioso; na rota /confirmar devolve 409.
+    """
+    if buraco.status == "consertado":
+        # reabre o ciclo: as confirmações antigas eram do ciclo anterior
+        for c in session.exec(select(Confirmacao).where(Confirmacao.buraco_id == buraco.id)).all():
+            session.delete(c)
+        session.flush()
+        buraco.status = "reportado"
+        buraco.consertado_em = None
+        buraco.confirmacoes = 0
+
+    repetida = session.get(Confirmacao, (buraco.id, usuario.id)) is not None
+    if not repetida:
+        session.add(Confirmacao(buraco_id=buraco.id, user_id=usuario.id))
+        buraco.confirmacoes += 1
+        if buraco.confirmacoes >= 3 and buraco.status == "reportado":
+            buraco.status = "confirmado"   # 3+ pessoas => confirmado pela comunidade
+
+    buraco.atualizado_em = datetime.now(timezone.utc)   # qualquer sinal renova a atividade
+    session.add(buraco)
+    session.commit()
+    session.refresh(buraco)
+
+    if repetida and not silencioso:
+        raise HTTPException(status.HTTP_409_CONFLICT, "Você já confirmou este buraco")
+    return buraco
 
 
 # --------------------------- autenticação ---------------------------
@@ -91,7 +128,13 @@ def cadastro(dados: UsuarioCriar, session: Session = Depends(get_session)):
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "E-mail já cadastrado")
     usuario = Usuario(email=dados.email, senha_hash=hash_senha(dados.senha))
     session.add(usuario)
-    session.commit()
+    try:
+        session.commit()
+    except IntegrityError:
+        # corrida: dois cadastros simultâneos com o mesmo e-mail — o índice
+        # unique garante um só; devolvemos o mesmo 400 da checagem acima.
+        session.rollback()
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "E-mail já cadastrado")
     session.refresh(usuario)
     return {"token": criar_token(usuario.id), "email": usuario.email}
 
@@ -131,17 +174,11 @@ def criar_buraco(
             Buraco.lon.between(dados.lon - margem, dados.lon + margem),
         )
     ).all()
-    # 2) Confirma a distância real e deduplica.
+    # 2) Confirma a distância real e deduplica: o relato vira uma confirmação
+    #    (e reabre o buraco se ele estava marcado como "consertado").
     for b in candidatos:
         if distancia_m(dados.lat, dados.lon, b.lat, b.lon) <= RAIO_DEDUP_M:
-            b.confirmacoes += 1
-            b.atualizado_em = datetime.now(timezone.utc)   # renova a atividade
-            if b.confirmacoes >= 3 and b.status == "reportado":
-                b.status = "confirmado"   # 3+ relatos => confirmado pela comunidade
-            session.add(b)
-            session.commit()
-            session.refresh(b)
-            return b
+            return _confirmar_buraco(session, b, usuario, silencioso=True)
     # 3) Buraco novo.
     buraco = Buraco(
         lat=dados.lat, lon=dados.lon,
@@ -149,8 +186,11 @@ def criar_buraco(
         gravidade=dados.gravidade, user_id=usuario.id,
     )
     session.add(buraco)
+    session.commit()          # gera o id do buraco
+    # o criador conta como a 1ª confirmação (impede autoconfirmação depois)
+    session.add(Confirmacao(buraco_id=buraco.id, user_id=usuario.id))
     session.commit()
-    session.refresh(buraco)
+    session.refresh(buraco)   # por último: cada commit expira a instância
     return buraco
 
 
@@ -160,14 +200,7 @@ def confirmar(buraco_id: int, usuario: Usuario = Depends(usuario_atual),
     buraco = session.get(Buraco, buraco_id)
     if not buraco:
         raise HTTPException(404, "Buraco não encontrado")
-    buraco.confirmacoes += 1
-    buraco.atualizado_em = datetime.now(timezone.utc)   # renova a atividade
-    if buraco.confirmacoes >= 3 and buraco.status == "reportado":
-        buraco.status = "confirmado"
-    session.add(buraco)
-    session.commit()
-    session.refresh(buraco)
-    return buraco
+    return _confirmar_buraco(session, buraco, usuario, silencioso=False)
 
 
 @app.post("/api/buracos/{buraco_id}/consertado")
@@ -212,7 +245,7 @@ def estatisticas(session: Session = Depends(get_session)):
             "buracos": n,
             "populacao": pop,
             "por_100k": round(n / pop * 100_000, 1) if pop else None,
-            "renda": round(renda_mun, 0) if renda_mun else None,   # comparação indireta
+            "renda": int(round(renda_mun)) if renda_mun is not None else None,   # comparação indireta
         })
     ranking.sort(key=lambda r: r["buracos"], reverse=True)
 

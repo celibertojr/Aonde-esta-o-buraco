@@ -45,10 +45,12 @@ def _num(v):
     """Converte o valor da SIDRA em float; '...', '-', '' viram None."""
     if v is None:
         return None
-    s = str(v).strip()
+    s = str(v).strip().replace(" ", "")
     if s in ("", "-", "..", "...", "X", "x"):
         return None
-    s = s.replace(",", ".")   # caso venha com vírgula decimal
+    if "," in s:
+        # vírgula decimal (e ponto como milhar, se houver): "1.234,56" -> "1234.56"
+        s = s.replace(".", "").replace(",", ".")
     try:
         return float(s)
     except ValueError:
@@ -111,6 +113,7 @@ def carregar(forcar: bool = False) -> int:
         return len(_cache)
     if forcar:
         _cache.clear()
+        _indice_nome.clear()   # senão renda_por_nome ficaria com valores antigos
 
     origem = "disco"
     if not _cache and not _ler_disco():
