@@ -5,9 +5,11 @@ rem  Sem argumento, abre um MENU numerado. Tambem aceita subcomandos diretos:
 rem    dev.bat menu     abre o menu interativo (padrao)
 rem    dev.bat setup    cria a .venv, instala as dependencias e verifica tudo
 rem    dev.bat doctor   verifica se todos os requisitos estao satisfeitos
-rem    dev.bat test     roda a suite de testes (pytest)
+rem    dev.bat test     testes do backend (pytest) + sintaxe do frontend (Node)
 rem    dev.bat serve    sobe a API + frontend em http://127.0.0.1:8000
-rem    dev.bat check    setup + test
+rem    dev.bat check    setup + test  (rode antes dos testes praticos)
+rem
+rem  Codigo de saida: 0 = tudo OK; 1 = alguma falha (util para automacao).
 rem ---------------------------------------------------------------------------
 setlocal EnableExtensions
 
@@ -34,9 +36,9 @@ echo.
 echo ===== Onde esta o buraco - menu =====
 echo  1^) Verificar requisitos ^(doctor^)
 echo  2^) Instalar/atualizar dependencias ^(setup^)
-echo  3^) Rodar testes ^(pytest^)
+echo  3^) Rodar testes ^(pytest + sintaxe do frontend^)
 echo  4^) Subir servidor ^(http://127.0.0.1:8000^)
-echo  5^) Verificar + testar ^(check^)
+echo  5^) Verificar + testar TUDO ^(check - use antes dos testes praticos^)
 echo  0^) Sair
 set "opc="
 set /p "opc=Escolha uma opcao: "
@@ -56,7 +58,7 @@ goto menu
 
 rem ----------------------------- subrotinas -----------------------------
 :do_setup
-if not exist "%VENV%\" (
+if not exist "%VENV%\Scripts\python.exe" (
   echo ^>^> criando ambiente virtual em backend\%VENV% ...
   "%PYTHON%" -m venv "%VENV%"
   if errorlevel 1 (
@@ -64,17 +66,25 @@ if not exist "%VENV%\" (
     exit /b 1
   )
 )
+if not exist "%VENV%\Scripts\python.exe" (
+  echo ERRO: venv incompleta ^(falta %VENV%\Scripts\python.exe^).
+  echo Apague a pasta backend\%VENV% e rode 'dev.bat setup' de novo.
+  exit /b 1
+)
 call "%VENV%\Scripts\activate.bat"
 echo ^>^> instalando dependencias ^(runtime + testes^) ...
 python -m pip install --upgrade pip >nul
 python -m pip install -r requirements-dev.txt
-if errorlevel 1 exit /b 1
+if errorlevel 1 (
+  echo [X] falha ao instalar dependencias.
+  exit /b 1
+)
 echo ^>^> verificando requisitos ...
 python check_requirements.py
 exit /b %errorlevel%
 
 :do_doctor
-if not exist "%VENV%\" (
+if not exist "%VENV%\Scripts\python.exe" (
   echo venv nao encontrada - use a opcao 2 ^(setup^) primeiro.
   exit /b 1
 )
@@ -83,18 +93,53 @@ python check_requirements.py
 exit /b %errorlevel%
 
 :do_setup_if_needed
-if not exist "%VENV%\" call :do_setup
+if exist "%VENV%\Scripts\python.exe" exit /b 0
+call :do_setup
+exit /b %errorlevel%
+
+:do_js_check
+where node >nul 2>nul
+if errorlevel 1 (
+  echo    [aviso] Node.js nao encontrado - pulando a checagem de sintaxe do
+  echo            frontend ^(opcional; https://nodejs.org para habilitar^).
+  exit /b 0
+)
+echo ^>^> checando sintaxe do frontend ^(node --check app.js^) ...
+node --check "..\frontend\app.js"
+if errorlevel 1 exit /b 1
+echo    frontend\app.js sem erros de sintaxe.
 exit /b 0
 
 :do_test_full
 call :do_setup_if_needed
+if errorlevel 1 (
+  echo [X] setup falhou - nao da para rodar os testes.
+  exit /b 1
+)
 call "%VENV%\Scripts\activate.bat"
-echo ^>^> rodando testes ...
+echo ^>^> rodando testes do backend ^(pytest^) ...
 python -m pytest tests/ -q
-exit /b %errorlevel%
+if errorlevel 1 (
+  echo.
+  echo [X] TESTES DO BACKEND FALHARAM - corrija antes dos testes praticos.
+  exit /b 1
+)
+call :do_js_check
+if errorlevel 1 (
+  echo.
+  echo [X] SINTAXE DO FRONTEND COM ERRO - corrija antes dos testes praticos.
+  exit /b 1
+)
+echo.
+echo [OK] Tudo passou: backend testado e frontend sem erro de sintaxe.
+exit /b 0
 
 :do_serve_full
 call :do_setup_if_needed
+if errorlevel 1 (
+  echo [X] setup falhou - nao da para subir o servidor.
+  exit /b 1
+)
 call "%VENV%\Scripts\activate.bat"
 echo ^>^> servidor em http://127.0.0.1:8000  ^(Ctrl+C para parar^)
 uvicorn main:app --reload
@@ -102,11 +147,13 @@ exit /b %errorlevel%
 
 :do_check
 call :do_setup
-if errorlevel 1 exit /b 1
-call "%VENV%\Scripts\activate.bat"
-echo ^>^> rodando testes ...
-python -m pytest tests/ -q
+if errorlevel 1 (
+  echo.
+  echo [X] SETUP FALHOU - veja as mensagens acima.
+  exit /b 1
+)
+call :do_test_full
 exit /b %errorlevel%
 
 :fim
-endlocal
+endlocal & exit /b %errorlevel%

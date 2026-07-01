@@ -1,209 +1,218 @@
-# Onde está o buraco
+<div align="center">
 
-Plataforma colaborativa para mapear buracos em vias públicas no Brasil.
-Qualquer pessoa vê o mapa; usuários cadastrados reportam. Por enquanto, o único
-jeito de reportar é por **foto** (tirada na hora ou enviada): a coordenada vem
-do **EXIF/GPS da própria imagem**, lida no navegador. **A foto nunca é enviada
-nem armazenada** — só a coordenada chega ao servidor. Se a foto não tiver
-coordenadas, o app não envia nada e mostra um erro explicando o motivo.
+# 🕳️ Onde está o buraco
 
-## Arquitetura
+**Plataforma colaborativa para mapear buracos nas vias públicas do Brasil.**
+
+*Qualquer pessoa vê o mapa. Quem se cadastra, reporta. A comunidade confirma.*
+
+[![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
+[![FastAPI](https://img.shields.io/badge/FastAPI-009688?logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
+[![SQLite](https://img.shields.io/badge/SQLite-003B57?logo=sqlite&logoColor=white)](https://sqlite.org/)
+[![Leaflet](https://img.shields.io/badge/Leaflet-199900?logo=leaflet&logoColor=white)](https://leafletjs.com/)
+[![OpenStreetMap](https://img.shields.io/badge/OpenStreetMap-7EBC6F?logo=openstreetmap&logoColor=white)](https://www.openstreetmap.org/)
+[![Testes](https://img.shields.io/badge/testes-12%20passando-brightgreen)](#-testes)
+[![Privacidade](https://img.shields.io/badge/fotos%20enviadas-ZERO-blueviolet)](#-privacidade-por-desenho-lgpd)
+
+🔒 **Sua foto nunca sai do aparelho — só a coordenada viaja.**
+
+</div>
+
+---
+
+## ✨ Como funciona
+
+1. 📷 **Fotografe o buraco** (ou envie uma foto tirada no local).
+2. 🧭 O navegador lê as **coordenadas de GPS gravadas na foto (EXIF)** — a imagem é descartada na hora, sem nunca ser enviada.
+3. 📍 O buraco vira um **pino no mapa público**. Outras pessoas confirmam, e a prefeitura não tem mais desculpa.
+
+```mermaid
+flowchart LR
+    A["📷 Foto do buraco"] --> B{"EXIF tem GPS?"}
+    B -- "não" --> C["❌ Nada é enviado.<br/>Erro explica o motivo"]
+    B -- "sim" --> D["🧭 Coordenada extraída<br/>no navegador"]
+    D --> E["🗑️ Foto descartada:<br/>nunca sai do aparelho"]
+    D --> F["API recebe só lat/lon"]
+    F --> G{"Buraco a menos<br/>de 15 m?"}
+    G -- "não" --> H["📍 Novo pino no mapa"]
+    G -- "sim" --> I["👍 +1 confirmação<br/>máx. 1 por usuário"]
+    I --> J{"3 usuários<br/>diferentes?"}
+    J -- "sim" --> K["✅ Confirmado<br/>pela comunidade"]
+```
+
+---
+
+## 🔒 Privacidade por desenho (LGPD)
+
+A privacidade não é uma configuração — é **arquitetura**:
+
+- A foto é lida **apenas no navegador** (biblioteca [`exifr`](https://github.com/MikeKovarik/exifr), JPEG e HEIC/iPhone) para extrair a coordenada, e **descartada em seguida**.
+- O backend **não possui nenhuma rota que aceite imagem** e **nenhum campo de foto no banco**. É impossível, por desenho, uma foto ser armazenada.
+- Foto sem GPS (localização desligada, reenvio por WhatsApp/Instagram que apaga o EXIF)? **Nada é enviado** — o app explica o motivo e como resolver.
+
+---
+
+## 🗺️ O que dá para fazer
+
+| | Recurso | Descrição |
+|---|---|---|
+| 📍 | **Mapa público** | pinos por status: 🟡 reportado · 🔴 confirmado · 🟢 consertado |
+| 🔥 | **Mapa de calor** | densidade de buracos, ponderada pelas confirmações |
+| 🎛️ | **Filtros** | por status e por período (7/30 dias) |
+| 💰 | **Camada de renda** | choropleth da renda média per capita por município (IBGE), carregado por UF conforme você navega |
+| 🔗 | **Compartilhar** | link direto para um buraco (`?b=<id>`) |
+| 📣 | **Reclamar** | texto pronto para a ouvidoria/156, com coordenadas e link do Google Maps |
+| 📊 | **Dados** | ranking por município: buracos, **por 100 mil habitantes** (Censo 2022) e renda média lado a lado — comparação *indireta*, sem afirmações |
+| 🔧 | **Consertado** | qualquer usuário pode marcar; se o buraco voltar, um novo relato **reabre o ciclo** |
+
+---
+
+## 🧠 Validação comunitária (modelo Waze, sem IA)
+
+Sem visão computacional: o reconhecimento é **humano**, validado pela comunidade.
+
+- Relatos a menos de **15 m** são o mesmo buraco (deduplicação por Haversine).
+- Cada usuário confirma **uma única vez** por buraco — o autor do relato já conta como a 1ª.
+- **3 usuários diferentes** ⇒ status **confirmado**.
+- Novo relato onde havia um buraco "consertado" ⇒ o buraco **reabre** (ciclo novo).
+- Buraco sem nenhuma confirmação nova por **~6 meses** sai do mapa — nada é apagado; uma confirmação o traz de volta. O mapa fica sempre atual e leve.
+
+---
+
+## 🏗️ Arquitetura
 
 ```
 onde-esta-o-buraco/
 ├── backend/                   # API em FastAPI + SQLModel + SQLite
-│   ├── main.py                # rotas da API e serviço do frontend (lifespan)
-│   ├── models.py              # Usuario, Buraco (sem nenhum campo de foto)
-│   ├── database.py            # engine SQLite (buracos.db)
+│   ├── main.py                # rotas da API + serviço do frontend
+│   ├── models.py              # Usuario, Buraco, Confirmacao (nenhum campo de foto)
+│   ├── database.py            # engine SQLite (buracos.db) + migrações leves
 │   ├── security.py            # bcrypt + JWT
 │   ├── ibge.py                # população municipal (Censo 2022, SIDRA 4714) + cache
 │   ├── renda.py               # renda média per capita por município (SIDRA) + cache
-│   ├── check_requirements.py  # verifica Python, dependências e compatibilidades
-│   ├── requirements.txt       # dependências de runtime
-│   ├── requirements-dev.txt   # runtime + testes
-│   ├── pytest.ini             # config dos testes
-│   └── tests/test_smoke.py    # testes de fumaça (offline, mockam o IBGE)
-├── frontend/                  # HTML/CSS/JS puro + Leaflet
-│   ├── index.html
-│   ├── style.css
-│   └── app.js                 # mapa, reportar (só foto: exifr lê GPS), reverse geocoding
-├── dev.bat / dev.ps1 / dev.sh # script de desenvolvimento (menu + subcomandos)
-└── publicar.bat               # commit + push para o GitHub via SSH (Windows)
+│   ├── check_requirements.py  # doctor: Python, dependências, compatibilidades e smoke da app
+│   └── tests/test_smoke.py    # 12 testes offline (mockam o IBGE)
+├── frontend/                  # HTML/CSS/JS puro + Leaflet + exifr
+├── dev.bat · dev.ps1 · dev.sh # script de desenvolvimento (menu + subcomandos)
+└── publicar.bat               # commit + push via SSH (Windows)
 ```
 
-- **Sem visão computacional.** O "reconhecimento" é o relato humano, validado
-  pela comunidade (confirmar / marcar como consertado). 3 relatos próximos =
-  status "confirmado".
-- **Deduplicação espacial** por distância de Haversine (raio de 15 m), sem
-  necessidade de PostGIS.
-- **Camada IBGE (v1):** apenas a população municipal do Censo 2022 (consulta
-  HTTP simples à API SIDRA), usada para normalizar em "buracos por 100 mil
-  habitantes". Sem shapefiles de setor censitário nesta versão.
+| Camada | Tecnologia |
+|---|---|
+| API | [FastAPI](https://fastapi.tiangolo.com/) + [SQLModel](https://sqlmodel.tiangolo.com/) |
+| Banco | SQLite (zero infraestrutura; PostGIS fica para a fase 2) |
+| Auth | bcrypt + JWT (7 dias) |
+| Mapa | [Leaflet](https://leafletjs.com/) + [OpenStreetMap](https://www.openstreetmap.org/) |
+| EXIF | [exifr](https://github.com/MikeKovarik/exifr) (JPEG + HEIC, 100% no navegador) |
+| Geocodificação | [Nominatim](https://nominatim.org/) (reverso, no cliente) |
 
-## Como rodar
+---
 
-A forma mais simples é pelo script de desenvolvimento, que cria a `.venv`,
-instala as dependências, verifica tudo e sobe o servidor.
+## 🚀 Rodando localmente
 
-**Windows (cmd):** dê duplo-clique no `dev.bat` ou rode no terminal:
+O jeito mais fácil é pelo script de desenvolvimento — ele cria a `.venv`, instala tudo, verifica o ambiente e sobe o servidor:
+
+| Sistema | Comando |
+|---|---|
+| Windows (cmd) | `dev.bat` *(duplo clique abre o menu)* |
+| Windows (PowerShell) | `.\dev.ps1` |
+| Linux / macOS / WSL | `./dev.sh` |
 
 ```bat
-dev.bat            abre o menu numerado (1=verificar, 2=setup, 3=testes, 4=servidor, 5=tudo)
-dev.bat setup      cria a .venv, instala as dependências e verifica
-dev.bat serve      sobe a API + frontend em http://127.0.0.1:8000
+dev.bat            menu numerado (1=doctor, 2=setup, 3=testes, 4=servidor, 5=tudo)
+dev.bat serve      sobe API + frontend em http://127.0.0.1:8000
+dev.bat check      setup + testes — rode antes de qualquer teste prático
 ```
 
-**Windows (PowerShell):** `.\dev.ps1` (mesmos subcomandos). Se a execução de
-scripts estiver bloqueada: `powershell -ExecutionPolicy Bypass -File .\dev.ps1`.
-
-**Linux / macOS / WSL / Git Bash:** `./dev.sh` (mesmos subcomandos).
-
-**Manual**, sem script:
+<details>
+<summary><b>Prefere manual, sem script?</b></summary>
 
 ```bash
 cd backend
-python -m venv .venv && source .venv/bin/activate   # no Windows: .venv\Scripts\activate
+python -m venv .venv && source .venv/bin/activate   # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
 uvicorn main:app --reload
 ```
 
-Abra **http://127.0.0.1:8000** — a documentação interativa da API fica em
-**http://127.0.0.1:8000/docs**.
+</details>
 
-> O backend serve o frontend automaticamente (StaticFiles montado em `/`),
-> então é um único processo. O banco `buracos.db` é criado sozinho no primeiro
-> arranque.
+Abra **http://127.0.0.1:8000** — a documentação interativa da API fica em **/docs**.
+O backend serve o frontend no mesmo processo, e o `buracos.db` é criado sozinho no primeiro arranque.
 
-## Testes e verificação de requisitos
+---
+
+## 🧪 Testes
 
 ```bat
-dev.bat test       roda a suíte de testes (pytest)
-dev.bat doctor     verifica Python, dependências e compatibilidades
-dev.bat check      doctor + testes
+dev.bat check      doctor + pytest + sintaxe do frontend (node --check, se houver Node)
 ```
 
-Ou diretamente, com a `.venv` ativa, dentro de `backend/`:
+**12 testes**, todos **offline** (a API do IBGE é mockada): cadastro/login e proteção por token, deduplicação de 15 m, confirmação coletiva com 3 usuários, confirmação única por usuário (409), validação de entrada (lat/lon, gravidade, UF, município — 422), reabertura de buraco consertado, datas em UTC, expiração por inatividade, estatísticas normalizadas e parsing da SIDRA.
 
-```bash
-pip install -r requirements-dev.txt
-python -m pytest tests/ -q
-python check_requirements.py
-```
+---
 
-Os testes rodam **offline** (mockam a API do IBGE) e cobrem: cadastro/login e
-proteção por token (401), deduplicação de 15 m, confirmação coletiva
-(3 relatos → "confirmado"), estatísticas normalizadas por população e o parsing
-da resposta da SIDRA. O `check_requirements.py` ainda valida a compatibilidade
-**bcrypt × passlib** (veja a nota abaixo).
-
-## Endpoints da API
+## 🔌 API
 
 | Método | Rota | Auth | Descrição |
-|--------|------|------|-----------|
-| `POST` | `/api/cadastro` | — | cria conta e devolve um token |
+|--------|------|:----:|-----------|
+| `POST` | `/api/cadastro` | — | cria conta e devolve token |
 | `POST` | `/api/login` | — | login OAuth2 (`username`/`password`) |
-| `GET`  | `/api/buracos` | — | lista pública dos buracos |
-| `POST` | `/api/buracos` | token | registra um relato (deduplica em 15 m) |
-| `POST` | `/api/buracos/{id}/confirmar` | token | +1 confirmação |
-| `POST` | `/api/buracos/{id}/consertado` | token | marca como consertado |
-| `GET`  | `/api/estatisticas` | — | resumo + ranking por município (por 100 mil hab., renda e tempo médio de conserto) |
-| `GET`  | `/api/renda` | — | renda média per capita por município (para colorir o mapa) |
+| `GET`  | `/api/buracos` | — | buracos ativos (público) |
+| `POST` | `/api/buracos` | 🔑 | registra relato; deduplica em 15 m; entrada validada (`422`) |
+| `POST` | `/api/buracos/{id}/confirmar` | 🔑 | +1 confirmação (1 por usuário; repetiu ⇒ `409`) |
+| `POST` | `/api/buracos/{id}/consertado` | 🔑 | marca como consertado |
+| `GET`  | `/api/estatisticas` | — | resumo + ranking por município (por 100 mil hab. e renda) |
+| `GET`  | `/api/renda` | — | renda média per capita por município (camada do mapa) |
 
-## Como reportar (só foto, por enquanto)
+---
 
-No painel **Reportar** há duas opções, ambas baseadas em foto:
+## 📊 Dados públicos usados
 
-- **Tirar foto** — abre a câmera (no celular) para fotografar o buraco na hora;
-- **Enviar foto** — escolhe uma imagem da galeria/disco.
+- **População municipal** — IBGE, Censo 2022 ([SIDRA, tabela 4714](https://sidra.ibge.gov.br/tabela/4714), variável 93), com cache em disco. Normaliza o ranking em *buracos por 100 mil habitantes*.
+- **Renda média per capita** — IBGE/SIDRA (tabela ajustável por `SIDRA_RENDA_TABELA` / `SIDRA_RENDA_PERIODO`, sem editar código).
+- **Contornos dos municípios** — [API de malhas do IBGE v3](https://servicodados.ibge.gov.br/api/docs/malhas?versao=3) (GeoJSON, carregado por UF).
+- **Nome do município** — reverse geocoding do [Nominatim/OSM](https://nominatim.org/) no cliente.
 
-A foto precisa ter **coordenadas de GPS no EXIF**. A leitura usa a biblioteca
-[`exifr`](https://github.com/MikeKovarik/exifr), que cobre **JPEG e HEIC**
-(iPhone). Se a imagem não tiver coordenadas — localização desligada ao tirar,
-reenvio por WhatsApp/Instagram (que apagam o EXIF), ou aparelho que não grava a
-posição — o app **não envia nada** e exibe um erro explicando o motivo e como
-corrigir.
+> Princípio do projeto: **só dados de fácil consulta por API** — nada de shapefiles pesados nesta fase.
 
-## No mapa e na análise
+---
 
-O foco é simples: **mostrar e registrar** buracos.
+## 📦 Publicar no GitHub
 
-- **Filtros:** botão *Filtros* para ver só um status (reportado/confirmado/
-  consertado) ou um período (7/30 dias).
-- **Compartilhar e reclamar:** no popup de um buraco dá para copiar um **link
-  direto** (`?b=<id>`) e um **texto de reclamação** pronto (com coordenadas e
-  link do Google Maps) para enviar à ouvidoria/156 da prefeitura.
-- **Marcar consertado:** é uma ação opcional do usuário — nem sempre vai
-  acontecer, e o sistema não depende disso.
-- Na tela **Dados**, o ranking por município traz a contagem de buracos, o valor
-  por 100 mil habitantes e a **renda média per capita** ao lado — uma comparação
-  *indireta* entre quantidade de buracos e renda, sem afirmações diretas.
-- **Mapa sempre atual:** um buraco sem nenhuma nova confirmação por ~6 meses
-  deixa de aparecer (nada é apagado — uma nova confirmação o traz de volta). Isso
-  mantém o mapa leve e barato de rodar, sem precisar de tela extra.
-
-## Camada de renda no mapa
-
-No mapa há o botão **Renda**, que sobrepõe um choropleth colorindo os
-**municípios** por **renda média per capita** (pobre → rico), na área visível.
-É a camada leve prevista pelo princípio nº 3 (só dado municipal por API): a
-renda vem do backend (`/api/renda`, cacheado da SIDRA) e os contornos dos
-municípios da [API de malhas do IBGE](https://servicodados.ibge.gov.br/api/docs/malhas?versao=3)
-(GeoJSON), carregada por UF conforme você navega. As faixas de cor são os
-quintis da renda, com legenda.
-
-> **Ajuste da tabela SIDRA.** O `renda.py` usa, por padrão, uma tabela de renda
-> per capita municipal que já retorna dados de imediato. Para trocar (ex.: fixar
-> a tabela do Censo 2022 quando confirmar o número no SIDRA), defina as
-> variáveis de ambiente `SIDRA_RENDA_TABELA` e `SIDRA_RENDA_PERIODO` — sem
-> editar código. Se a tabela vier vazia, a camada **avisa** em vez de quebrar.
->
-> Zonas *dentro* da cidade (por setor censitário) exigem a malha pesada de
-> setores (shapefile) e ficam para a Fase 2.
-
-## Privacidade (LGPD)
-
-A foto é lida **apenas no navegador** para extrair as coordenadas do EXIF e é
-**descartada na hora**. O backend não possui nenhuma rota que aceite imagem e
-nenhum campo de foto no banco — é impossível, por desenho, uma foto ser
-armazenada.
-
-## Publicar no GitHub
-
-Versionamento via **SSH** (sem tokens HTTPS). No Windows, basta rodar:
+Versionamento via **SSH** (sem tokens HTTPS). No Windows:
 
 ```bat
 publicar.bat                       commit com mensagem padrão
 publicar.bat "minha mensagem"      commit com mensagem própria
 ```
 
-O script inicializa o repositório (se preciso), registra a pasta como
-`safe.directory`, configura o remoto, testa a chave SSH, mostra o que vai entrar
-no commit, pede confirmação e faz o `push`. Manualmente:
+O script inicializa o repositório se preciso, registra `safe.directory`, configura o remoto, confere a identidade do git e a chave SSH, mostra o que entra no commit, pede confirmação e faz o push.
 
-```bash
-git init
-git add .
-git commit -m "primeiro commit"
-git branch -M main
-git remote add origin git@github.com:celibertojr/Aonde-esta-o-buraco.git
-git push -u origin main
-```
+---
 
-## Notas de produção
+## ⚠️ Notas de produção
 
-- **`bcrypt` fixado em `4.0.1`** no `requirements.txt`: o `passlib 1.7.4` é
-  incompatível com `bcrypt >= 4.1`/`5.0` (erro "password cannot be longer than
-  72 bytes"), que derruba cadastro/login. O `check_requirements.py` detecta isso.
-- **`SECRET_KEY`**: defina a variável de ambiente em produção (o `security.py`
-  avisa no arranque quando está usando o valor placeholder). Gere uma com
-  `python -c "import secrets; print(secrets.token_urlsafe(64))"`.
-- **Nominatim** (reverse geocoding) tem limite de ~1 req/s e pede identificação
-  do app em produção.
+- **`bcrypt` fixado em `4.0.1`**: o `passlib 1.7.4` quebra com `bcrypt >= 4.1` (erro dos "72 bytes"), derrubando cadastro/login. O `check_requirements.py` detecta.
+- **`SECRET_KEY`**: defina a variável de ambiente (o app avisa no arranque quando está no placeholder). Gere com `python -c "import secrets; print(secrets.token_urlsafe(64))"`.
+- **Nominatim**: limite de ~1 req/s e identificação do app obrigatória em produção.
+- **CORS** está liberado para desenvolvimento — restrinja `allow_origins` ao seu domínio.
 
-## Próximos passos (fase 2)
+---
 
-- Migrar para PostgreSQL + PostGIS (buscas espaciais nativas, `ST_DWithin`).
-- Reavaliar fontes de localização além da foto (ex.: GPS do aparelho), se fizer
-  sentido para o produto.
-- Cruzar com vulnerabilidade socioeconômica por setor censitário (IBGE) e
-  IPVS/SEADE.
+## 🛣️ Roadmap (fase 2)
+
+- 🐘 PostgreSQL + **PostGIS** (`ST_DWithin` para proximidade nativa).
+- 🏘️ Vulnerabilidade socioeconômica por **setor censitário** (IBGE) + **IPVS/SEADE**.
+- ☁️ Deploy barato: frontend estático gratuito + backend pequeno.
+- 🚦 Rate limiting no cadastro/relato.
+
+---
+
+<div align="center">
+
+**Objetivo social de longo prazo:** cruzar a densidade de buracos com indicadores de
+vulnerabilidade socioeconômica — onde o poder público demora mais para chegar?
+
+🕳️ *Um buraco no mapa é um buraco a menos no escuro.*
+
+</div>

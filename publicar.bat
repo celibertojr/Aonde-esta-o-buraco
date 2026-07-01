@@ -11,6 +11,7 @@ rem ===========================================================================
 setlocal EnableExtensions
 cd /d "%~dp0"
 
+set "RC=0"
 set "REMOTO=git@github.com:celibertojr/Aonde-esta-o-buraco.git"
 set "BRANCH=main"
 set "MSG=%~1"
@@ -24,6 +25,7 @@ where git >nul 2>nul
 if errorlevel 1 (
   echo ERRO: git nao encontrado no PATH. Instale o Git para Windows:
   echo   https://git-scm.com/download/win
+  set "RC=1"
   goto fim
 )
 
@@ -52,7 +54,17 @@ if errorlevel 1 (
   git remote set-url origin %REMOTO%
 )
 
-rem --- 6) testa a chave SSH (so avisa; nao aborta) ---
+rem --- 6a) identidade do git configurada? (evita erro criptico no commit) ---
+git config user.name >nul 2>nul && git config user.email >nul 2>nul
+if errorlevel 1 (
+  echo ERRO: identidade do git nao configurada. Rode uma vez:
+  echo   git config --global user.name  "Seu Nome"
+  echo   git config --global user.email "voce@email.com"
+  set "RC=1"
+  goto fim
+)
+
+rem --- 6b) testa a chave SSH (so avisa; nao aborta) ---
 echo ^>^> verificando acesso SSH ao GitHub ...
 ssh -T -o StrictHostKeyChecking=accept-new -o BatchMode=yes -o ConnectTimeout=10 git@github.com 2>&1 | findstr /i "successfully celibertojr" >nul
 if errorlevel 1 (
@@ -97,12 +109,14 @@ echo       git pull --rebase origin %BRANCH%
 echo     e rode este script de novo;
 echo   - chave SSH nao configurada/autorizada no GitHub:
 echo       ssh -T git@github.com
+set "RC=1"
 goto fim
 
 :erro
 echo ERRO durante a operacao git. Veja as mensagens acima.
+set "RC=1"
 
 :fim
 echo.
 pause
-endlocal
+endlocal & exit /b %RC%

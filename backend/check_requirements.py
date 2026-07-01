@@ -119,6 +119,14 @@ def main() -> int:
         ok = False
         print(f"[!!] falha no smoke funcional: {type(e).__name__}: {e}")
 
+    print("\n-- Smoke do projeto --")
+    try:
+        import main as _main  # importa a app: rotas, modelos, validacao (sem subir servidor/rede)
+        print("[OK] a aplicacao importa sem erros (main, models, rotas)")
+    except Exception as e:
+        ok = False
+        print(f"[!!] falha ao importar a aplicacao: {type(e).__name__}: {e}")
+
     print()
     if ok:
         print("RESULTADO: todos os requisitos satisfeitos.")
