@@ -23,6 +23,12 @@ MEMORY.md
 STATUS.md
 PROMPT_INICIAL.md
 
+# Scripts locais de desenvolvimento/publicação (uso pessoal, não versionar)
+dev.bat
+dev.ps1
+dev.sh
+publicar.bat
+
 # Sistema operacional / editor
 .DS_Store
 .vscode/

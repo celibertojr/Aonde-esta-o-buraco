@@ -101,9 +101,7 @@ onde-esta-o-buraco/
 │   ├── renda.py               # renda média per capita por município (SIDRA) + cache
 │   ├── check_requirements.py  # doctor: Python, dependências, compatibilidades e smoke da app
 │   └── tests/test_smoke.py    # 12 testes offline (mockam o IBGE)
-├── frontend/                  # HTML/CSS/JS puro + Leaflet + exifr
-├── dev.bat · dev.ps1 · dev.sh # script de desenvolvimento (menu + subcomandos)
-└── publicar.bat               # commit + push via SSH (Windows)
+└── frontend/                  # HTML/CSS/JS puro + Leaflet + exifr
 ```
 
 | Camada | Tecnologia |
@@ -119,22 +117,7 @@ onde-esta-o-buraco/
 
 ## 🚀 Rodando localmente
 
-O jeito mais fácil é pelo script de desenvolvimento — ele cria a `.venv`, instala tudo, verifica o ambiente e sobe o servidor:
-
-| Sistema | Comando |
-|---|---|
-| Windows (cmd) | `dev.bat` *(duplo clique abre o menu)* |
-| Windows (PowerShell) | `.\dev.ps1` |
-| Linux / macOS / WSL | `./dev.sh` |
-
-```bat
-dev.bat            menu numerado (1=doctor, 2=setup, 3=testes, 4=servidor, 5=tudo)
-dev.bat serve      sobe API + frontend em http://127.0.0.1:8000
-dev.bat check      setup + testes — rode antes de qualquer teste prático
-```
-
-<details>
-<summary><b>Prefere manual, sem script?</b></summary>
+Requisitos: **Python 3.10+**. Depois:
 
 ```bash
 cd backend
@@ -143,8 +126,6 @@ pip install -r requirements.txt
 uvicorn main:app --reload
 ```
 
-</details>
-
 Abra **http://127.0.0.1:8000** — a documentação interativa da API fica em **/docs**.
 O backend serve o frontend no mesmo processo, e o `buracos.db` é criado sozinho no primeiro arranque.
 
@@ -152,8 +133,11 @@ O backend serve o frontend no mesmo processo, e o `buracos.db` é criado sozinho
 
 ## 🧪 Testes
 
-```bat
-dev.bat check      doctor + pytest + sintaxe do frontend (node --check, se houver Node)
+```bash
+cd backend
+pip install -r requirements-dev.txt
+python -m pytest tests/ -q       # suíte completa
+python check_requirements.py     # "doctor": dependências, compatibilidades e smoke da app
 ```
 
 **14 testes**, todos **offline** (a API do IBGE é mockada): cadastro/login e proteção por token, deduplicação de 15 m, confirmação coletiva com 3 usuários, confirmação única por usuário (409), validação de entrada (lat/lon, só Brasil, gravidade, UF, município — 422), limite diário de relatos (429), contestação comunitária, reabertura de buraco consertado, datas em UTC, expiração por inatividade, estatísticas normalizadas e parsing da SIDRA.
@@ -184,19 +168,6 @@ dev.bat check      doctor + pytest + sintaxe do frontend (node --check, se houve
 - **Nome do município** — reverse geocoding do [Nominatim/OSM](https://nominatim.org/) no cliente.
 
 > Princípio do projeto: **só dados de fácil consulta por API** — nada de shapefiles pesados nesta fase.
-
----
-
-## 📦 Publicar no GitHub
-
-Versionamento via **SSH** (sem tokens HTTPS). No Windows:
-
-```bat
-publicar.bat                       commit com mensagem padrão
-publicar.bat "minha mensagem"      commit com mensagem própria
-```
-
-O script inicializa o repositório se preciso, registra `safe.directory`, configura o remoto, confere a identidade do git e a chave SSH, mostra o que entra no commit, pede confirmação e faz o push.
 
 ---
 
