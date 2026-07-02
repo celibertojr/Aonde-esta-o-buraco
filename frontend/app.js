@@ -6,6 +6,7 @@
 
 const API = "";   // mesmo host (o FastAPI serve este frontend). Ex. dev separado: "http://127.0.0.1:8000"
 const cores = { reportado:"#f4c430", confirmado:"#e63946", consertado:"#3a9d6e" };
+const FOTO_MAX_DIAS = 30;   // idade máxima da foto (EXIF) para aceitar o relato (anti-fake)
 
 // ---- sessão (o token pode ficar no localStorage fora do sandbox) ----
 let token = localStorage.getItem("token") || null;
@@ -152,6 +153,7 @@ function popup(b){
     <div class="pop-acts">
       <button class="pop-ok">Confirmar</button>
       <button class="pop-fix">Consertado</button>
+      ${b.status==="reportado" ? '<button class="pop-no">Não existe</button>' : ""}
       <button class="pop-share">Compartilhar</button>
       <button class="pop-rec">Reclamar</button>
     </div>`;
@@ -165,6 +167,13 @@ function popup(b){
     if(!exigeLogin()) return;
     const bt = ev.currentTarget; bt.disabled = true;   // evita duplo clique
     try{ await api(`/api/buracos/${b.id}/consertado`, {method:"POST"}); map.closePopup(); await carregarBuracos(); toast("Marcado como consertado."); }
+    catch(e){ toast(e.message); bt.disabled = false; }
+  };
+  const btNo = w.querySelector(".pop-no");   // só existe em buraco "reportado"
+  if(btNo) btNo.onclick = async (ev)=>{
+    if(!exigeLogin()) return;
+    const bt = ev.currentTarget; bt.disabled = true;   // evita duplo clique
+    try{ await api(`/api/buracos/${b.id}/contestar`, {method:"POST"}); await carregarBuracos(); toast("Contestação registrada — obrigado por manter o mapa limpo."); }
     catch(e){ toast(e.message); bt.disabled = false; }
   };
   w.querySelector(".pop-share").onclick = ()=>compartilhar(b);
@@ -361,6 +370,18 @@ async function processarFoto(arquivo){
   let g = null;
   try{ g = await lerGpsFoto(arquivo); }catch(_){ g = null; }
   if(g && isFinite(g.lat) && isFinite(g.lon)){
+    // anti-fake: foto muito antiga não vale como relato atual
+    const tirada = await lerDataFoto(arquivo);
+    if(tirada && (Date.now() - tirada.getTime()) > FOTO_MAX_DIAS*86400000){
+      mostrarErroFoto(
+        `Esta foto foi tirada há mais de <b>${FOTO_MAX_DIAS} dias</b>, então não serve ` +
+        `como relato atual — o buraco pode já ter sido consertado.<br>` +
+        `Vá até o local e tire uma <b>foto nova</b> do buraco: é rapidinho e mantém o ` +
+        `mapa mostrando só problemas reais.`
+      );
+      toast("Foto muito antiga para reportar.");
+      return;
+    }
     definirPonto(g.lat, g.lon, "coordenada da foto");
   }else{
     mostrarErroFoto(
@@ -565,6 +586,19 @@ async function lerGpsFoto(arquivo){
   }
   // fallback JPEG: roda também quando o exifr falha ou não acha o GPS
   return await lerGpsExif(arquivo);
+}
+
+// lê a data em que a foto foi tirada (EXIF); null se não disponível.
+// Sem data => não bloqueia (nem toda câmera grava; o GPS já é obrigatório).
+async function lerDataFoto(arquivo){
+  try{
+    if(window.exifr && typeof window.exifr.parse === "function"){
+      const meta = await window.exifr.parse(arquivo, ["DateTimeOriginal", "CreateDate"]);
+      const d = meta && (meta.DateTimeOriginal || meta.CreateDate);
+      if(d instanceof Date && !isNaN(d)) return d;
+    }
+  }catch(_){}
+  return null;
 }
 
 // ---- leitor de EXIF-GPS em JS puro (apenas JPEG), usado como fallback ----

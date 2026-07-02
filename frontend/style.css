@@ -127,6 +127,7 @@ input[type=file]{display:none}
 .pop-acts button{flex:1 1 46%;border:0;border-radius:6px;padding:7px 4px;font-size:11px;cursor:pointer;font-family:"Oswald",sans-serif;text-transform:uppercase;letter-spacing:.3px}
 .pop-ok{background:#fff0d6;color:#9a6500} .pop-fix{background:#e8f3ec;color:#246b47}
 .pop-share{background:#e6eef7;color:#2b5f92} .pop-rec{background:#f3e8ef;color:#8a3d6b}
+.pop-no{background:#fdeaea;color:#a1272f}   /* contestação "não existe" (anti-fake) */
 .map-pin{width:22px;height:22px;border-radius:50% 50% 50% 0;transform:rotate(-45deg);border:2px solid #fff;box-shadow:0 2px 5px rgba(0,0,0,.45)}
 
 #toast{position:fixed;left:50%;bottom:96px;transform:translateX(-50%);background:var(--asfalto);color:var(--claro);padding:11px 18px;border-radius:10px;font-size:13.5px;z-index:2000;opacity:0;pointer-events:none;transition:opacity .25s;border-left:4px solid var(--sinal);max-width:84%;text-align:center;box-shadow:0 4px 16px rgba(0,0,0,.35)}

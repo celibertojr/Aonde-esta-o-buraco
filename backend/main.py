@@ -25,7 +25,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, select
 
 from database import criar_tabelas, migrar, get_session
-from models import Usuario, Buraco, Confirmacao, UsuarioCriar, BuracoCriar
+from models import Usuario, Buraco, Confirmacao, Contestacao, UsuarioCriar, BuracoCriar
 from security import hash_senha, conferir_senha, criar_token, usuario_atual
 import ibge
 import renda
@@ -52,6 +52,8 @@ app.add_middleware(
 
 RAIO_DEDUP_M = 15.0            # relatos a menos de 15 m são tratados como o mesmo buraco
 JANELA_ATIVIDADE_DIAS = 180   # buraco "some" após ~6 meses sem nova confirmação
+LIMITE_RELATOS_DIA = 10       # máx. de buracos NOVOS por usuário a cada 24 h (anti-flood)
+CONTESTACOES_OCULTAR = 3      # 3+ votos "não existe" ocultam buraco não confirmado
 
 
 # --------------------------- utilidades ---------------------------
@@ -79,7 +81,10 @@ def _buracos_ativos(session: Session):
             or_(
                 and_(Buraco.atualizado_em.is_not(None), Buraco.atualizado_em >= limite),
                 and_(Buraco.atualizado_em.is_(None), Buraco.criado_em >= limite),
-            )
+            ),
+            # anti-fake: buraco ainda não confirmado com 3+ votos "não existe"
+            # sai do mapa (nada é apagado; 3 confirmações o trazem de volta).
+            or_(Buraco.status != "reportado", Buraco.contestacoes < CONTESTACOES_OCULTAR),
         )
     ).all()
 
@@ -179,7 +184,18 @@ def criar_buraco(
     for b in candidatos:
         if distancia_m(dados.lat, dados.lon, b.lat, b.lon) <= RAIO_DEDUP_M:
             return _confirmar_buraco(session, b, usuario, silencioso=True)
-    # 3) Buraco novo.
+    # 3) Anti-flood: no máximo LIMITE_RELATOS_DIA buracos novos por usuário/24 h
+    #    (confirmações não contam — já são limitadas a 1 por usuário por buraco).
+    limite_24h = (datetime.now(timezone.utc) - timedelta(days=1)).replace(tzinfo=None)
+    criados_24h = len(session.exec(
+        select(Buraco.id).where(Buraco.user_id == usuario.id, Buraco.criado_em >= limite_24h)
+    ).all())
+    if criados_24h >= LIMITE_RELATOS_DIA:
+        raise HTTPException(
+            status.HTTP_429_TOO_MANY_REQUESTS,
+            f"Limite de {LIMITE_RELATOS_DIA} relatos novos por dia atingido. Tente amanhã.",
+        )
+    # 4) Buraco novo.
     buraco = Buraco(
         lat=dados.lat, lon=dados.lon,
         municipio=dados.municipio, uf=dados.uf,
@@ -201,6 +217,30 @@ def confirmar(buraco_id: int, usuario: Usuario = Depends(usuario_atual),
     if not buraco:
         raise HTTPException(404, "Buraco não encontrado")
     return _confirmar_buraco(session, buraco, usuario, silencioso=False)
+
+
+@app.post("/api/buracos/{buraco_id}/contestar")
+def contestar(buraco_id: int, usuario: Usuario = Depends(usuario_atual),
+              session: Session = Depends(get_session)):
+    """
+    "Não existe buraco aqui" — anti-fake comunitário, 1 voto por usuário.
+    3+ contestações em buraco ainda não confirmado o tiram do mapa (nada é
+    apagado; 3 confirmações de usuários distintos o trazem de volta como
+    "confirmado"). Buraco já confirmado/consertado não pode ser contestado.
+    """
+    buraco = session.get(Buraco, buraco_id)
+    if not buraco:
+        raise HTTPException(404, "Buraco não encontrado")
+    if buraco.status != "reportado":
+        raise HTTPException(400, "Só é possível contestar um buraco ainda não confirmado")
+    if session.get(Contestacao, (buraco.id, usuario.id)):
+        raise HTTPException(status.HTTP_409_CONFLICT, "Você já contestou este buraco")
+    session.add(Contestacao(buraco_id=buraco.id, user_id=usuario.id))
+    buraco.contestacoes += 1   # de propósito NÃO renova atualizado_em
+    session.add(buraco)
+    session.commit()
+    session.refresh(buraco)
+    return buraco
 
 
 @app.post("/api/buracos/{buraco_id}/consertado")

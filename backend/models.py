@@ -9,7 +9,7 @@ O backend só conhece latitude, longitude e o município.
 from datetime import datetime, timezone
 from typing import Literal, Optional
 
-from pydantic import field_serializer, field_validator
+from pydantic import field_serializer, field_validator, model_validator
 from sqlmodel import SQLModel, Field
 
 
@@ -44,6 +44,7 @@ class Buraco(SQLModel, table=True):
     gravidade: str = Field(default="nao_informado")   # pequeno|médio|grande|nao_informado
     status: str = Field(default="reportado")          # reportado|confirmado|consertado
     confirmacoes: int = Field(default=1)              # votos da comunidade (1 = o próprio relato)
+    contestacoes: int = Field(default=0)              # votos "não existe" (anti-fake)
     user_id: int = Field(foreign_key="usuario.id")
     criado_em: datetime = Field(default_factory=_agora_utc)
     atualizado_em: datetime = Field(default_factory=_agora_utc)  # última atividade (nova confirmação)
@@ -68,6 +69,18 @@ class Confirmacao(SQLModel, table=True):
     Quem confirmou cada buraco — no máximo 1 confirmação por usuário por buraco
     (a chave primária composta garante). O criador do relato conta como a 1ª;
     isso impede que uma pessoa sozinha leve o buraco a "confirmado".
+    """
+    buraco_id: int = Field(foreign_key="buraco.id", primary_key=True)
+    user_id: int = Field(foreign_key="usuario.id", primary_key=True)
+    criado_em: datetime = Field(default_factory=_agora_utc)
+
+
+class Contestacao(SQLModel, table=True):
+    """
+    Quem contestou ("não existe buraco aqui") — no máximo 1 voto por usuário
+    por buraco. 3+ contestações em um buraco ainda não confirmado o tiram do
+    mapa (nada é apagado). É o espelho da confirmação: a comunidade valida e
+    a comunidade também limpa os relatos falsos ou equivocados.
     """
     buraco_id: int = Field(foreign_key="buraco.id", primary_key=True)
     user_id: int = Field(foreign_key="usuario.id", primary_key=True)
@@ -114,3 +127,11 @@ class BuracoCriar(SQLModel):
         if v not in UFS:
             raise ValueError("UF inválida")
         return v
+
+    @model_validator(mode="after")
+    def _dentro_do_brasil(self):
+        """Caixa aproximada do território brasileiro (inclui ilhas oceânicas).
+        Barra coordenadas plausíveis mas fora do país (anti-fake barato)."""
+        if not (-34.5 <= self.lat <= 5.8 and -74.5 <= self.lon <= -28.0):
+            raise ValueError("coordenada fora do Brasil")
+        return self

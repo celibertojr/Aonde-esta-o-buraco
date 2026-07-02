@@ -76,9 +76,14 @@ def test_cadastro_login_e_protecao(client):
     r = client.post("/api/cadastro", json={"email": "a@b.com", "senha": "x"})
     assert r.status_code == 400
 
-    # criar buraco sem token => 401
-    r = client.post("/api/buracos", json={"lat": -23.5, "lon": -46.6})
-    assert r.status_code == 401
+    # QUALQUER alteração de relato exige usuário cadastrado (401 sem token)
+    assert client.post("/api/buracos", json={"lat": -23.5, "lon": -46.6}).status_code == 401
+    assert client.post("/api/buracos/1/confirmar").status_code == 401
+    assert client.post("/api/buracos/1/contestar").status_code == 401
+    assert client.post("/api/buracos/1/consertado").status_code == 401
+    # token forjado/inválido também não passa
+    falso = {"Authorization": "Bearer token-falso"}
+    assert client.post("/api/buracos/1/confirmar", headers=falso).status_code == 401
 
     # leitura é pública
     assert client.get("/api/buracos").status_code == 200
@@ -134,6 +139,9 @@ def test_validacao_de_entrada(client):
     # lat/lon fora da faixa => 422
     assert client.post("/api/buracos", headers=auth, json={"lat": 999, "lon": -46}).status_code == 422
     assert client.post("/api/buracos", headers=auth, json={"lat": -23, "lon": -500}).status_code == 422
+    # coordenada plausível mas fora do Brasil => 422 (anti-fake)
+    assert client.post("/api/buracos", headers=auth, json={"lat": 40.4, "lon": -3.7}).status_code == 422   # Madri
+    assert client.post("/api/buracos", headers=auth, json={"lat": -23.0, "lon": 20.0}).status_code == 422  # África
     # gravidade fora da lista fechada => 422 (bloqueia HTML injetado)
     assert client.post("/api/buracos", headers=auth, json={**ok, "gravidade": "<script>"}).status_code == 422
     # UF que não é uma das 27 => 422
@@ -162,6 +170,53 @@ def test_relato_novo_reabre_consertado(client):
     assert r["id"] == b["id"]
     assert r["status"] == "reportado" and r["consertado_em"] is None
     assert r["confirmacoes"] == 1
+
+
+def test_limite_diario_de_relatos(client):
+    """Anti-flood: no máximo 10 buracos NOVOS por usuário a cada 24 h."""
+    auth = _auth(client, "flood@b.com")
+    for i in range(10):   # pontos afastados entre si (não deduplicam)
+        r = client.post("/api/buracos", headers=auth, json={"lat": -23.0 - i * 0.01, "lon": -46.0})
+        assert r.status_code == 200, r.text
+    r = client.post("/api/buracos", headers=auth, json={"lat": -24.5, "lon": -47.5})
+    assert r.status_code == 429
+    # confirmação de buraco existente segue permitida (não é relato novo)
+    outro = _auth(client, "flood2@b.com")
+    r = client.post("/api/buracos", headers=outro, json={"lat": -23.0, "lon": -46.0})
+    assert r.status_code == 200 and r.json()["confirmacoes"] == 2
+
+
+def test_contestacao_comunitaria(client):
+    """Anti-fake: 3 votos "não existe" ocultam buraco não confirmado (sem apagar)."""
+    a1 = _auth(client, "f1@b.com")
+    a2 = _auth(client, "f2@b.com")
+    a3 = _auth(client, "f3@b.com")
+    b = client.post("/api/buracos", headers=a1, json={"lat": -22.5, "lon": -45.5}).json()
+
+    # 1 voto por usuário; repetir dá 409; 1 voto ainda não oculta
+    assert client.post(f"/api/buracos/{b['id']}/contestar", headers=a2).status_code == 200
+    assert client.post(f"/api/buracos/{b['id']}/contestar", headers=a2).status_code == 409
+    assert any(x["id"] == b["id"] for x in client.get("/api/buracos").json())
+
+    # o próprio autor pode contestar ("enviei errado"); 3º voto oculta do mapa
+    assert client.post(f"/api/buracos/{b['id']}/contestar", headers=a3).status_code == 200
+    assert client.post(f"/api/buracos/{b['id']}/contestar", headers=a1).status_code == 200
+    assert not any(x["id"] == b["id"] for x in client.get("/api/buracos").json())
+
+    # nada foi apagado do banco
+    from sqlmodel import Session
+    import database, models
+    with Session(database.engine) as s:
+        oculto = s.get(models.Buraco, b["id"])
+        assert oculto is not None and oculto.contestacoes == 3
+
+    # buraco confirmado (3 usuários) não pode ser contestado
+    ponto2 = {"lat": -22.6, "lon": -45.6}
+    b2 = client.post("/api/buracos", headers=a1, json=ponto2).json()
+    client.post("/api/buracos", headers=a2, json=ponto2)
+    client.post("/api/buracos", headers=a3, json=ponto2)
+    r = client.post(f"/api/buracos/{b2['id']}/contestar", headers=_auth(client, "f4@b.com"))
+    assert r.status_code == 400
 
 
 def test_datas_serializadas_em_utc(client):

@@ -40,6 +40,9 @@ def migrar() -> None:
                 con.execute(text("ALTER TABLE buraco ADD COLUMN atualizado_em DATETIME"))
                 # registros antigos: última atividade = data de criação
                 con.execute(text("UPDATE buraco SET atualizado_em = criado_em WHERE atualizado_em IS NULL"))
+            if "contestacoes" not in colunas:
+                # votos "não existe" (anti-fake); registros antigos começam com 0
+                con.execute(text("ALTER TABLE buraco ADD COLUMN contestacoes INTEGER NOT NULL DEFAULT 0"))
             con.commit()
 
 
