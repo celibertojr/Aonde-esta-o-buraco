@@ -21,6 +21,7 @@ Robustez (v1.1):
     apenas fica nulo).
 """
 import json
+import os
 import time
 import unicodedata
 from pathlib import Path
@@ -32,8 +33,10 @@ URL_POPULACAO = "https://apisidra.ibge.gov.br/values/t/4714/n6/all/v/93/p/2022"
 # Identifica a aplicação nas chamadas (recomendado pelo IBGE/serviços públicos).
 USER_AGENT = "OndeEstaOBuraco/1.0 (+https://github.com/; contato: app)"
 
-# Cache em disco fica ao lado deste módulo (não vai para o GitHub: é gerado).
-_ARQUIVO_CACHE = Path(__file__).resolve().parent / "populacao_2022.json"
+# Cache em disco: ao lado do módulo em dev; em produção aponte DADOS_DIR para
+# o disco persistente (ex.: /var/data no Render), senão o cache some a cada
+# deploy e a SIDRA é consultada de novo no arranque.
+_ARQUIVO_CACHE = Path(os.environ.get("DADOS_DIR", Path(__file__).resolve().parent)) / "populacao_2022.json"
 
 # cache em memória: {(municipio_normalizado, uf): populacao}
 _cache: dict[tuple[str, str], int] = {}

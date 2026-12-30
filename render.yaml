@@ -1,0 +1,26 @@
+# Blueprint do Render — "Onde está o buraco"
+# No painel do Render: New + -> Blueprint -> escolher este repositório.
+# Plano Starter (US$7/mês) + disco de 1 GB (~US$0,25/mês): o SQLite e os
+# caches do IBGE ficam em /var/data e SOBREVIVEM a deploys e restarts.
+services:
+  - type: web
+    name: onde-esta-o-buraco
+    runtime: python
+    plan: starter
+    rootDir: backend
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /api/buracos
+    disk:
+      name: dados
+      mountPath: /var/data
+      sizeGB: 1
+    envVars:
+      - key: DATABASE_URL
+        value: sqlite:////var/data/buracos.db
+      - key: DADOS_DIR
+        value: /var/data
+      - key: SECRET_KEY
+        generateValue: true   # o Render gera um valor aleatório e secreto
+      - key: PYTHON_VERSION
+        value: 3.12.6

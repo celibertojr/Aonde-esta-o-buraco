@@ -7,18 +7,20 @@ DATABASE_URL por um PostgreSQL (idealmente com a extensão PostGIS, que traria
 buscas espaciais nativas — aqui fazemos a deduplicação por cálculo de distância
 em Python, o que é suficiente para o volume inicial).
 """
+import os
+
 from sqlmodel import SQLModel, create_engine, Session
 from sqlalchemy import text
 
-DATABASE_URL = "sqlite:///./buracos.db"
+# Em produção (ex.: Render com disco persistente) defina DATABASE_URL no
+# ambiente — ex.: sqlite:////var/data/buracos.db. Sem a variável, usa o
+# arquivo local (desenvolvimento). Na Fase 2 vira a URL do PostgreSQL.
+DATABASE_URL = os.environ.get("DATABASE_URL", "sqlite:///./buracos.db")
 
 # check_same_thread=False é necessário para o SQLite cooperar com o FastAPI,
-# que pode atender requisições em threads diferentes.
-engine = create_engine(
-    DATABASE_URL,
-    echo=False,
-    connect_args={"check_same_thread": False},
-)
+# que pode atender requisições em threads diferentes (só se aplica ao SQLite).
+_ARGS = {"check_same_thread": False} if DATABASE_URL.startswith("sqlite") else {}
+engine = create_engine(DATABASE_URL, echo=False, connect_args=_ARGS)
 
 
 def criar_tabelas() -> None:
@@ -31,6 +33,8 @@ def migrar() -> None:
     Migrações leves e idempotentes para SQLite (sem Alembic nesta fase).
     Adiciona colunas novas a bancos já existentes, para não perder dados.
     """
+    if not DATABASE_URL.startswith("sqlite"):
+        return   # PRAGMA é específico do SQLite; no Postgres (Fase 2), usar Alembic
     with engine.connect() as con:
         colunas = [linha[1] for linha in con.execute(text("PRAGMA table_info(buraco)"))]
         if colunas:

@@ -129,6 +129,17 @@ uvicorn main:app --reload
 Abra **http://127.0.0.1:8000** — a documentação interativa da API fica em **/docs**.
 O backend serve o frontend no mesmo processo, e o `buracos.db` é criado sozinho no primeiro arranque.
 
+### 🖥️ Colocando no ar (VPS)
+
+Para hospedar numa VPS Ubuntu/Debian (RackNerd, Hetzner, Oracle etc.), o kit em [`deploy/`](deploy/LEIAME-VPS.md) instala tudo com um comando — serviço systemd, HTTPS automático (Caddy), `SECRET_KEY` gerada e backup diário do banco:
+
+```bash
+git clone https://github.com/celibertojr/Aonde-esta-o-buraco.git /opt/ondeburaco
+sudo bash /opt/ondeburaco/deploy/setup_vps.sh   # opcional: passe seu domínio
+```
+
+Alternativa gerenciada: o [`render.yaml`](render.yaml) na raiz descreve o deploy no Render (plano Starter + disco persistente).
+
 ---
 
 ## 🧪 Testes

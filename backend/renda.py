@@ -35,7 +35,8 @@ PERIODO = os.environ.get("SIDRA_RENDA_PERIODO", "2010")
 URL_RENDA = f"https://apisidra.ibge.gov.br/values/t/{TABELA}/n6/all/v/all/p/{PERIODO}"
 
 USER_AGENT = "OndeEstaOBuraco/1.0 (+https://github.com/; contato: app)"
-_ARQ_CACHE = Path(__file__).resolve().parent / "renda_municipios.json"
+# Em produção, DADOS_DIR = disco persistente (mesma lógica do ibge.py).
+_ARQ_CACHE = Path(os.environ.get("DADOS_DIR", Path(__file__).resolve().parent)) / "renda_municipios.json"
 
 # cache: {codigo_ibge(str): {"nome": str, "uf": str, "renda": float}}
 _cache: dict[str, dict] = {}

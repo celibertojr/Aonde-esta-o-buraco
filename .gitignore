@@ -17,12 +17,6 @@ env/
 # Variáveis de ambiente / segredos
 .env
 
-# Arquivos de memória do projeto (uso local com o Claude, não versionar)
-CLAUDE.md
-MEMORY.md
-STATUS.md
-PROMPT_INICIAL.md
-
 # Scripts locais de desenvolvimento/publicação (uso pessoal, não versionar)
 dev.bat
 dev.ps1
